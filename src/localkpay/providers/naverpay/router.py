@@ -1,0 +1,133 @@
+"""NaverPay Payment REST API router + local Mock checkout page."""
+
+from __future__ import annotations
+
+import hmac
+from typing import Any
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.security import APIKeyHeader
+
+from localkpay.core.errors import DomainError
+from localkpay.providers.naverpay.schemas import (
+    NaverPayApplyRequest,
+    NaverPayCancelRequest,
+    NaverPayHistoryRequest,
+    NaverPayReserveRequest,
+    render_naverpay_checkout_html,
+)
+from localkpay.providers.naverpay.service import NaverPayService
+
+_naver_id_scheme = APIKeyHeader(
+    name="X-Naver-Client-Id",
+    scheme_name="NaverPayClientId",
+    description="Default: `test_npay_client_id`",
+    auto_error=False,
+)
+_naver_secret_scheme = APIKeyHeader(
+    name="X-Naver-Client-Secret",
+    scheme_name="NaverPayClientSecret",
+    description="Default: `test_npay_client_secret`",
+    auto_error=False,
+)
+
+
+def verify_naverpay_auth(
+    request: Request,
+    _client_id: str | None = Depends(_naver_id_scheme),
+    _client_secret: str | None = Depends(_naver_secret_scheme),
+) -> None:
+    """Validate NaverPay `X-Naver-Client-Id` and `X-Naver-Client-Secret` headers."""
+    client_id = (request.headers.get("X-Naver-Client-Id") or "").strip()
+    client_secret = (request.headers.get("X-Naver-Client-Secret") or "").strip()
+    expected_id: str = request.app.state.config.naverpay_client_id
+    expected_secret: str = request.app.state.config.naverpay_client_secret
+
+    if not client_id or not client_secret:
+        raise DomainError(
+            code="AuthenticationFailed",
+            message=(
+                "X-Naver-Client-Id 및 X-Naver-Client-Secret 헤더가 필요합니다."
+            ),
+            status_code=401,
+        )
+    if not (
+        hmac.compare_digest(client_id, expected_id)
+        and hmac.compare_digest(client_secret, expected_secret)
+    ):
+        raise DomainError(
+            code="AuthenticationFailed",
+            message="유효하지 않은 네이버페이 Client ID 또는 Client Secret입니다.",
+            status_code=401,
+        )
+
+
+def _get_service(request: Request) -> NaverPayService:
+    return NaverPayService(request.app.state.db)
+
+
+def build_naverpay_router(prefix: str = "") -> APIRouter:
+    """Build NaverPay API router mountable at root or /naverpay."""
+    router = APIRouter(
+        prefix=prefix,
+        tags=["naverpay"],
+        dependencies=[Depends(verify_naverpay_auth)],
+    )
+
+    @router.post("/payments/v2/reserve")
+    def reserve(
+        payload: NaverPayReserveRequest,
+        request: Request,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        base_url = str(request.base_url).rstrip("/")
+        chain_id = request.headers.get("X-NaverPay-Chain-Id")
+        return svc.reserve(payload, base_url=base_url, chain_id=chain_id)
+
+    @router.post("/payments/v2/apply/payment")
+    def apply_payment(
+        payload: NaverPayApplyRequest,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.apply_payment(payload)
+
+    @router.post("/payments/v1/cancel")
+    def cancel_payment(
+        payload: NaverPayCancelRequest,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.cancel_payment(payload)
+
+    @router.post("/payments/v2.2/list/history")
+    def list_history(
+        payload: NaverPayHistoryRequest,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.list_history(payload)
+
+    return router
+
+
+def build_naverpay_mock_checkout_router() -> APIRouter:
+    """Build unauthenticated mock checkout router at /_mock/naverpay/checkout/{reserveId}."""
+    router = APIRouter(tags=["naverpay-mock-checkout"])
+
+    @router.get("/_mock/naverpay/checkout/{reserve_id}", response_model=None)
+    def mock_checkout(
+        reserve_id: str,
+        action: str | None = None,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> Response:
+        if action:
+            redirect_url = svc.handle_checkout_action(reserve_id, action)
+            return RedirectResponse(url=redirect_url, status_code=302)
+        payment = svc.get_checkout_info(reserve_id)
+        html = render_naverpay_checkout_html(
+            reserve_id=reserve_id,
+            product_name=str(payment.get("item_name") or ""),
+            total_pay_amount=int(payment["total_amount"]),
+        )
+        return HTMLResponse(content=html, status_code=200)
+
+    return router

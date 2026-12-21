@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --frozen --python ${{ matrix.python-version }}
+
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: Type check (mypy)
+        run: uv run mypy src
+
+      - name: Run tests (pytest)
+        run: uv run pytest -v
+
+      - name: Build distribution packages
+        run: uv build
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t localkpay:ci .
+
+      - name: Smoke test container
+        run: |
+          docker run -d --name localkpay-ci -p 8787:8787 localkpay:ci
+          python3 - <<'PY'
+          import http.client
+          import sys
+          import time
+
+          for _ in range(20):
+              try:
+                  conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=2)
+                  conn.request("GET", "/health")
+                  resp = conn.getresponse()
+                  if resp.status == 200:
+                      break
+              except OSError:
+                  time.sleep(0.5)
+          else:
+              sys.exit("Container /health did not become ready in time")
+
+          conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=2)
+          conn.request("GET", "/")
+          resp = conn.getresponse()
+          body = resp.read().decode("utf-8", errors="replace")
+          assert resp.status == 200 and "localkpay" in body, f"Unexpected status: {resp.status}"
+          PY
+          docker rm -f localkpay-ci
