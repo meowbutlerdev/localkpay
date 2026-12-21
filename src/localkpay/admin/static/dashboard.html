@@ -1,0 +1,1128 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>localkpay — Local PG Sandbox</title>
+  <style>
+    :root {
+      --bg: #f8f9fa;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #111827;
+      --accent-hover: #1f2937;
+      --ok-bg: #ecfdf5;
+      --ok-text: #065f46;
+      --ok-border: #a7f3d0;
+      --warn-bg: #fffbeb;
+      --warn-text: #92400e;
+      --err-bg: #fef2f2;
+      --err-text: #991b1b;
+      --err-border: #fecaca;
+      --info-bg: #f1f5f9;
+      --info-text: #334155;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      font-family: var(--mono);
+    }
+    .brand span.sub {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #10b981;
+      display: inline-block;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    main {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 20px 24px 56px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .cheatsheet {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+    .cheatsheet-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .key-item {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: #f8fafc;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+    }
+    .key-item-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+    }
+    .key-val {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .section-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin: 0;
+    }
+    .section-hint {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .summary-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 10px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .stat-label {
+      font-size: 11.5px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .stat-value {
+      font-family: var(--mono);
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    button, a.btn {
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    button:hover, a.btn:hover {
+      background: #f1f5f9;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    button.primary:hover {
+      background: var(--accent-hover);
+    }
+    button.danger {
+      color: var(--err-text);
+      border-color: var(--err-border);
+    }
+    button.danger:hover {
+      background: var(--err-bg);
+    }
+    button.toggle-on {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-text);
+    }
+    button.sm, a.btn.sm {
+      font-size: 11.5px;
+      padding: 4px 8px;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    select, input[type="text"], input[type="number"] {
+      font-family: var(--sans);
+      font-size: 12.5px;
+      padding: 5px 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text);
+    }
+    input.inline-amt {
+      width: 82px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 4px 6px;
+      text-align: right;
+    }
+    input.mono-input {
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .control-bar {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #f8fafc;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .control-bar label {
+      font-size: 12px;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .webhook-drawer {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .webhook-drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .webhook-drawer-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .inline-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: nowrap;
+    }
+    .log-bar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .log-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      font-family: var(--mono);
+      background: #f8fafc;
+    }
+    .log-badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    pre {
+      margin: 0;
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow-x: auto;
+      max-height: 280px;
+      background: var(--surface);
+      color: #1e293b;
+    }
+    .tabs {
+      display: flex;
+      gap: 4px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tab {
+      border: none;
+      border-bottom: 2px solid transparent;
+      border-radius: 0;
+      background: transparent;
+      padding: 8px 14px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .tab:hover {
+      background: transparent;
+      color: var(--text);
+    }
+    .tab.active {
+      color: var(--text);
+      font-weight: 600;
+      border-bottom-color: var(--accent);
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: none;
+      border-radius: 0 0 8px 8px;
+      overflow-x: auto;
+    }
+    .filter-bar {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      background: #f8fafc;
+    }
+    .pill {
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--muted);
+    }
+    .pill.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    th {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+      background: #f8fafc;
+      white-space: nowrap;
+    }
+    tr:last-child td { border-bottom: none; }
+    .mono { font-family: var(--mono); font-size: 12px; }
+    .num { font-family: var(--mono); text-align: right; white-space: nowrap; }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 600;
+      font-family: var(--mono);
+      white-space: nowrap;
+    }
+    .badge-ok { background: var(--ok-bg); color: var(--ok-text); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn-text); }
+    .badge-err { background: var(--err-bg); color: var(--err-text); }
+    .badge-info { background: var(--info-bg); color: var(--info-text); }
+    .verify-reason {
+      display: block;
+      margin-top: 2px;
+      font-size: 11px;
+      color: var(--err-text);
+      font-family: var(--mono);
+    }
+    .empty {
+      padding: 28px 20px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .empty-snippet {
+      width: 100%;
+      max-width: 720px;
+      text-align: left;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: #f8fafc;
+    }
+    .empty-snippet-head {
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .empty-snippet pre {
+      background: #f8fafc;
+      padding: 10px 12px;
+      font-size: 11.5px;
+    }
+    .url-cell {
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="dot" title="Running"></span>
+      <h1>localkpay</h1>
+      <span class="sub">Local PG &amp; Webhook Sandbox</span>
+      <span id="badge-auto-wh" class="badge __AUTO_WH_CLS__" title="Webhook URL: __WEBHOOK_URL_LABEL__">__AUTO_WH_LABEL__</span>
+    </div>
+    <div class="header-actions">
+      <button id="btn-poll" type="button" class="toggle-on" onclick="toggleAutoRefresh()">자동 갱신 ON (3s)</button>
+      <button id="btn-cheatsheet" type="button" onclick="toggleCheatSheet()">테스트 키 보기</button>
+      <a class="btn" href="/docs" target="_blank" rel="noopener">API Docs (/docs)</a>
+      <button type="button" onclick="refreshAll(true)">새로고침</button>
+      <button type="button" class="danger" onclick="resetSandbox()">전체 초기화</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="cheatsheet" class="cheatsheet hidden">
+      <div class="section-head" style="margin-bottom:4px;">
+        <span class="section-title">기본 테스트 인증 키 &amp; 웹훅 시크릿</span>
+        <span class="section-hint">앱의 BASE_URL을 <code id="hint-origin" class="mono">localhost:__PORT__</code> (나이스페이는 <code class="mono">/nicepay</code>)로 지정하세요.</span>
+      </div>
+      <div class="cheatsheet-grid">
+        <div class="key-item">
+          <div class="key-item-head">
+            <span>토스페이먼츠 v2 (Basic)</span>
+            <span class="inline-actions">
+              <button class="sm" onclick="copyConfigKey('toss', this)">키 복사</button>
+              <button class="sm" onclick="copyConfigKey('toss_auth', this)" title="Authorization 헤더 값(Basic base64) 복사">Auth 헤더</button>
+            </span>
+          </div>
+          <div class="key-val">Secret: __TOSS_KEY__</div>
+        </div>
+        <div class="key-item">
+          <div class="key-item-head"><span>포트원 V2 (PortOne)</span><button class="sm" onclick="copyConfigKey('portone', this)">Auth 헤더</button></div>
+          <div class="key-val">Authorization: PortOne __PORTONE_KEY__</div>
+        </div>
+        <div class="key-item">
+          <div class="key-item-head">
+            <span>나이스페이먼츠 v1 (Basic)</span>
+            <span class="inline-actions">
+              <button class="sm" onclick="copyConfigKey('nicepay', this)">키 복사</button>
+              <button class="sm" onclick="copyConfigKey('nicepay_auth', this)" title="Authorization 헤더 값(Basic base64) 복사">Auth 헤더</button>
+            </span>
+          </div>
+          <div class="key-val">__NICEPAY_CLIENT_ID__:__NICEPAY_SECRET__</div>
+        </div>
+        <div class="key-item">
+          <div class="key-item-head"><span>카카오페이 v1 (SECRET_KEY)</span><button class="sm" onclick="copyConfigKey('kakaopay', this)">복사</button></div>
+          <div class="key-val">Authorization: SECRET_KEY __KAKAO_KEY__</div>
+        </div>
+        <div class="key-item">
+          <div class="key-item-head"><span>네이버페이 (Headers)</span><button class="sm" onclick="copyConfigKey('naverpay', this)">복사</button></div>
+          <div class="key-val">ID: __NAVER_CLIENT_ID__ · Secret: __NAVER_CLIENT_SECRET__</div>
+        </div>
+        <div class="key-item">
+          <div class="key-item-head"><span>웹훅 HMAC 시크릿</span><button class="sm" onclick="copyConfigKey('webhook', this)">복사</button></div>
+          <div class="key-val">__WEBHOOK_SECRET__</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="summary-strip">
+      <div class="stat-card">
+        <span class="stat-label">기록된 결제</span>
+        <span class="stat-value" id="stat-payments">0</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">총 잔액 (KRW)</span>
+        <span class="stat-value" id="stat-balance">0원</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">활성 카오스 규칙</span>
+        <span class="stat-value" id="stat-faults">0</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">웹훅 전달 이력</span>
+        <span class="stat-value" id="stat-deliveries">0</span>
+      </div>
+    </section>
+
+    <section id="webhook-drawer" class="webhook-drawer hidden">
+      <div class="webhook-drawer-head">
+        <div>
+          <strong>웹훅 발송</strong>
+          <span id="wh-target-label" class="mono" style="margin-left:8px; color:var(--muted);"></span>
+        </div>
+        <button class="sm" onclick="closeWebhookDrawer()">닫기</button>
+      </div>
+      <div class="webhook-drawer-row">
+        <select id="wh-event">
+          <option value="payment.paid">payment.paid</option>
+          <option value="payment.canceled">payment.canceled</option>
+          <option value="payment.partial_canceled">payment.partial_canceled</option>
+          <option value="deposit.done">deposit.done (가상계좌 입금)</option>
+        </select>
+        <select id="wh-chaos">
+          <option value="normal">정상 1회</option>
+          <option value="repeat">중복 3회 (repeat)</option>
+          <option value="out_of_order">역순 (CANCELED→DONE)</option>
+          <option value="corrupt">서명 1바이트 변조</option>
+          <option value="stale">600초 과거 타임스탬프</option>
+          <option value="rotate">시크릿 로테이션</option>
+        </select>
+        <input id="wh-url" class="mono-input" type="text" style="flex:1; min-width:260px;" placeholder="수신 URL (미입력 시 기본 --webhook-url 또는 echo)" />
+        <button class="primary" onclick="submitWebhookTrigger()">웹훅 발송</button>
+      </div>
+    </section>
+
+    <section>
+      <div class="tabs">
+        <button class="tab active" id="tab-payments" onclick="switchTab('payments')">
+          결제 내역 (<span id="cnt-payments">0</span>)
+        </button>
+        <button class="tab" id="tab-faults" onclick="switchTab('faults')">
+          카오스 규칙 (<span id="cnt-faults">0</span>)
+        </button>
+        <button class="tab" id="tab-deliveries" onclick="switchTab('deliveries')">
+          웹훅 전달 이력 (<span id="cnt-deliveries">0</span>)
+        </button>
+      </div>
+
+      <div id="panel-payments" class="panel"></div>
+      <div id="panel-faults" class="panel hidden"></div>
+      <div id="panel-deliveries" class="panel hidden"></div>
+    </section>
+
+    <section class="log-bar">
+      <div class="log-head">
+        <span id="log-title">요청 · 응답 로그 — 항목을 선택하거나 취소·웹훅·카오스 작업을 실행하면 상세 내용이 표시됩니다.</span>
+        <div class="log-badges">
+          <span id="log-diag" class="badge badge-warn hidden"></span>
+          <span id="log-status" class="badge badge-info">IDLE</span>
+        </div>
+      </div>
+      <pre id="log-body">결제 상세 JSON, 취소 응답, 웹훅 HTTP 헤더 및 서명 검증 결과가 여기에 표시됩니다.</pre>
+    </section>
+  </main>
+
+  <script id="localkpay-config" type="application/json">__LOCALKPAY_CONFIG_JSON__</script>
+  <script>
+    const CFG = JSON.parse(document.getElementById("localkpay-config").textContent);
+    const TOSS_AUTH = "Basic " + btoa(CFG.toss_key + ":");
+    const PORTONE_AUTH = "PortOne " + CFG.portone_key;
+    const NICEPAY_AUTH = "Basic " + btoa(CFG.nicepay_client_id + ":" + CFG.nicepay_secret);
+    const KAKAO_AUTH = "SECRET_KEY " + CFG.kakao_key;
+    const NAVER_HEADERS = {
+      "X-Naver-Client-Id": CFG.naver_client_id,
+      "X-Naver-Client-Secret": CFG.naver_client_secret
+    };
+    const COPY_VALUES = {
+      toss: CFG.toss_key,
+      toss_auth: TOSS_AUTH,
+      portone: PORTONE_AUTH,
+      nicepay: CFG.nicepay_client_id + ":" + CFG.nicepay_secret,
+      nicepay_auth: NICEPAY_AUTH,
+      kakaopay: KAKAO_AUTH,
+      naverpay: CFG.naver_client_id + " / " + CFG.naver_client_secret,
+      webhook: CFG.webhook_secret
+    };
+    const WEBHOOK_PROVIDERS = new Set(["toss", "portone", "nicepay"]);
+
+    let paymentFilter = "all";
+    let autoRefreshEnabled = true;
+    let pollTimer = null;
+    let lastSnapshotHash = "";
+    let cachedState = { payments: [], faults: [] };
+    let cachedDeliveries = [];
+    let selectedWebhookTarget = null;
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function toggleCheatSheet() {
+      const el = document.getElementById("cheatsheet");
+      const isHidden = el.classList.toggle("hidden");
+      const btn = document.getElementById("btn-cheatsheet");
+      if (btn) btn.textContent = isHidden ? "테스트 키 보기" : "테스트 키 숨기기";
+    }
+
+    function toggleAutoRefresh() {
+      autoRefreshEnabled = !autoRefreshEnabled;
+      const btn = document.getElementById("btn-poll");
+      btn.textContent = autoRefreshEnabled ? "자동 갱신 ON (3s)" : "자동 갱신 OFF";
+      btn.classList.toggle("toggle-on", autoRefreshEnabled);
+      if (autoRefreshEnabled) {
+        startPolling();
+        refreshAll(false);
+      } else if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function startPolling() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(() => {
+        if (!autoRefreshEnabled || document.hidden) return;
+        const active = document.activeElement;
+        if (active && (active.tagName === "INPUT" || active.tagName === "SELECT")) return;
+        refreshAll(false);
+      }, 3000);
+    }
+
+    async function copyText(text, btn) {
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = btn.textContent;
+        btn.textContent = "복사됨";
+        setTimeout(() => { btn.textContent = orig; }, 1200);
+      } catch {}
+    }
+
+    function copyConfigKey(name, btn) {
+      const text = COPY_VALUES[name];
+      if (text) copyText(text, btn);
+    }
+
+    function buildQuickCurl() {
+      const origin = window.location.origin;
+      return (
+        `curl -X POST ${origin}/v1/payments/confirm \\\n` +
+        `  -u "${CFG.toss_key}:" \\\n` +
+        `  -H "Content-Type: application/json" \\\n` +
+        `  -d '{"paymentKey":"tgen_demo_1","orderId":"ord_demo_1","amount":10000}'`
+      );
+    }
+
+    function copyQuickCurl(btn) {
+      copyText(buildQuickCurl(), btn);
+    }
+
+    function showLog(method, path, status, data, diagLabel = "") {
+      document.getElementById("log-title").textContent = `${method} ${path}`;
+      const badge = document.getElementById("log-status");
+      badge.textContent = `HTTP ${status}`;
+      badge.className = "badge " + (status >= 500 ? "badge-err" : status >= 400 ? "badge-warn" : "badge-ok");
+      const diagEl = document.getElementById("log-diag");
+      if (diagLabel) {
+        diagEl.textContent = diagLabel;
+        diagEl.classList.remove("hidden");
+      } else {
+        diagEl.classList.add("hidden");
+      }
+      document.getElementById("log-body").textContent =
+        typeof data === "string" ? data : JSON.stringify(data, null, 2);
+    }
+
+    async function apiCall(method, path, body = null, headers = {}) {
+      const opts = { method, headers: { ...headers } };
+      if (body !== null) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(path, opts);
+      let parsed;
+      const text = await res.text();
+      try { parsed = JSON.parse(text); } catch { parsed = text; }
+      const faultHdr = res.headers.get("X-Localkpay-Fault");
+      const replayHdr = res.headers.get("X-Idempotency-Replayed");
+      const diagParts = [];
+      if (faultHdr) diagParts.push(`FAULT: ${faultHdr}`);
+      if (replayHdr) diagParts.push("IDEMPOTENCY REPLAYED");
+      showLog(method, path, res.status, parsed, diagParts.join(" · "));
+      await refreshAll(true);
+      return { status: res.status, data: parsed };
+    }
+
+    async function inlineCancel(realIdx, isFull) {
+      const p = cachedState.payments[realIdx];
+      if (!p) return;
+      const inputEl = document.getElementById(`inline-cancel-amt-${realIdx}`);
+      const requested = isFull ? Number(p.balance_amount) : parseInt(inputEl?.value, 10);
+      if (!Number.isFinite(requested)) return;
+
+      const encodedKey = encodeURIComponent(p.payment_key);
+      if (p.provider === "toss") {
+        const body = isFull
+          ? { cancelReason: "대시보드 전액취소" }
+          : { cancelReason: "대시보드 부분취소", cancelAmount: requested };
+        await apiCall("POST", `/v1/payments/${encodedKey}/cancel`, body, { Authorization: TOSS_AUTH });
+      } else if (p.provider === "portone") {
+        const body = isFull
+          ? { reason: "대시보드 전액취소" }
+          : { reason: "대시보드 부분취소", amount: requested };
+        await apiCall("POST", `/payments/${encodedKey}/cancel`, body, { Authorization: PORTONE_AUTH });
+      } else if (p.provider === "nicepay") {
+        const body = isFull
+          ? { reason: "대시보드 전액취소", orderId: p.order_id || p.payment_key }
+          : { reason: "대시보드 부분취소", orderId: p.order_id || p.payment_key, cancelAmt: requested };
+        await apiCall("POST", `/nicepay/v1/payments/${encodedKey}/cancel`, body, { Authorization: NICEPAY_AUTH });
+      } else if (p.provider === "kakaopay") {
+        await apiCall("POST", "/online/v1/payment/cancel", {
+          cid: p.cid || "TC0ONETIME",
+          tid: p.payment_key,
+          cancel_amount: requested,
+          cancel_tax_free_amount: 0,
+          payload: isFull ? "대시보드 전액취소" : "대시보드 부분취소"
+        }, { Authorization: KAKAO_AUTH });
+      } else if (p.provider === "naverpay") {
+        await apiCall("POST", "/payments/v1/cancel", {
+          paymentId: p.payment_key,
+          cancelAmount: requested,
+          cancelReason: isFull ? "대시보드 전액취소" : "대시보드 부분취소",
+          cancelRequester: "2"
+        }, NAVER_HEADERS);
+      }
+    }
+
+    function openWebhookDrawer(realIdx) {
+      const p = cachedState.payments[realIdx];
+      if (!p) return;
+      selectedWebhookTarget = {
+        provider: p.provider,
+        id: p.order_id || p.payment_key
+      };
+      document.getElementById("wh-target-label").textContent =
+        `${p.provider} · ${selectedWebhookTarget.id}`;
+      const defaultUrl = CFG.webhook_url || (window.location.origin + "/_sandbox/echo-webhook");
+      document.getElementById("wh-url").value = defaultUrl;
+      document.getElementById("webhook-drawer").classList.remove("hidden");
+    }
+
+    function closeWebhookDrawer() {
+      selectedWebhookTarget = null;
+      document.getElementById("webhook-drawer").classList.add("hidden");
+    }
+
+    async function submitWebhookTrigger() {
+      if (!selectedWebhookTarget) return;
+      const event = document.getElementById("wh-event").value;
+      const chaos = document.getElementById("wh-chaos").value;
+      const url = document.getElementById("wh-url").value.trim()
+        || CFG.webhook_url
+        || (window.location.origin + "/_sandbox/echo-webhook");
+      const body = {
+        provider: selectedWebhookTarget.provider,
+        event,
+        id: selectedWebhookTarget.id,
+        url,
+        repeat: chaos === "repeat" ? 3 : 1,
+        out_of_order: chaos === "out_of_order",
+        corrupt_signature: chaos === "corrupt",
+        stale_timestamp_sec: chaos === "stale" ? 600 : 0,
+        rotate_secret: chaos === "rotate"
+      };
+      await apiCall("POST", "/_sandbox/webhooks/trigger", body);
+      switchTab("deliveries");
+    }
+
+    async function addFaultFromForm() {
+      const path = document.getElementById("fault-path").value.trim();
+      const mode = document.getElementById("fault-mode").value;
+      const statusCode = parseInt(document.getElementById("fault-status").value, 10) || 504;
+      const times = parseInt(document.getElementById("fault-times").value, 10);
+      const delayMs = parseInt(document.getElementById("fault-delay").value, 10) || 0;
+      if (!path) return;
+      await apiCall("POST", "/_sandbox/faults", {
+        path,
+        mode,
+        status_code: statusCode,
+        times: Number.isFinite(times) ? times : 1,
+        delay_ms: delayMs
+      });
+    }
+
+    async function saveWebhookConfig() {
+      const urlInput = document.getElementById("wh-cfg-url");
+      const autoInput = document.getElementById("wh-cfg-auto");
+      const webhookUrl = urlInput ? urlInput.value.trim() : "";
+      const autoWebhook = autoInput ? autoInput.checked : false;
+      const res = await apiCall("PATCH", "/_sandbox/webhooks/config", {
+        webhook_url: webhookUrl || null,
+        auto_webhook: autoWebhook
+      });
+      if (res.status === 200 && res.data) {
+        CFG.webhook_url = res.data.webhook_url || "";
+      }
+    }
+
+    async function verifyDelivery(realIdx) {
+      const d = cachedDeliveries[realIdx];
+      if (!d) return;
+      await apiCall("POST", "/_sandbox/webhooks/verify", {
+        provider: d.provider,
+        headers: d.request_headers || {},
+        body: d.request_body || ""
+      });
+    }
+
+    async function resetSandbox() {
+      closeWebhookDrawer();
+      await apiCall("DELETE", "/_sandbox/reset");
+    }
+
+    async function clearFaults() {
+      await apiCall("DELETE", "/_sandbox/faults");
+    }
+
+    function statusBadge(status) {
+      const s = String(status || "");
+      if (["DONE", "PAID", "paid", "SUCCESS_PAYMENT", "ADMISSION"].includes(s))
+        return `<span class="badge badge-ok">${escapeHtml(s)}</span>`;
+      if (["CANCELED", "CANCELLED", "cancelled", "CANCEL_PAYMENT", "QUIT_PAYMENT", "FAILED", "FAIL_PAYMENT"].includes(s))
+        return `<span class="badge badge-err">${escapeHtml(s)}</span>`;
+      if (["PARTIAL_CANCELED", "PARTIAL_CANCELLED", "partialCancelled", "PART_CANCEL_PAYMENT", "WAITING_FOR_DEPOSIT"].includes(s))
+        return `<span class="badge badge-warn">${escapeHtml(s)}</span>`;
+      return `<span class="badge badge-info">${escapeHtml(s)}</span>`;
+    }
+
+    function isCancelable(p) {
+      const cancelableStatuses = new Set([
+        "DONE", "PARTIAL_CANCELED",
+        "PAID", "PARTIAL_CANCELLED",
+        "paid", "partialCancelled",
+        "SUCCESS_PAYMENT", "PART_CANCEL_PAYMENT",
+        "ADMISSION"
+      ]);
+      return Number(p.balance_amount) > 0 && cancelableStatuses.has(String(p.status));
+    }
+
+    function setPaymentFilter(prov) {
+      paymentFilter = prov;
+      renderPayments();
+    }
+
+    function switchTab(name) {
+      ["payments", "faults", "deliveries"].forEach(t => {
+        document.getElementById("tab-" + t).classList.toggle("active", t === name);
+        document.getElementById("panel-" + t).classList.toggle("hidden", t !== name);
+      });
+    }
+
+    function renderStats() {
+      const payments = cachedState.payments || [];
+      const faults = cachedState.faults || [];
+      const deliveries = cachedDeliveries || [];
+      const totalBalance = payments.reduce((acc, p) => acc + Number(p.balance_amount || 0), 0);
+      document.getElementById("stat-payments").textContent = payments.length.toLocaleString();
+      document.getElementById("stat-balance").textContent = `${totalBalance.toLocaleString()}원`;
+      document.getElementById("stat-faults").textContent = faults.length.toLocaleString();
+      document.getElementById("stat-deliveries").textContent = deliveries.length.toLocaleString();
+
+      const whCfg = cachedState.webhook_config || {};
+      CFG.webhook_url = whCfg.webhook_url || "";
+      const badge = document.getElementById("badge-auto-wh");
+      if (badge) {
+        const on = Boolean(whCfg.auto_webhook && whCfg.webhook_url);
+        badge.textContent = on ? "AUTO-WEBHOOK ON" : "AUTO-WEBHOOK OFF";
+        badge.className = "badge " + (on ? "badge-ok" : "badge-info");
+        badge.title = "Webhook URL: " + (whCfg.webhook_url || "미설정");
+      }
+    }
+
+    function renderPayments() {
+      const el = document.getElementById("panel-payments");
+      const allList = cachedState.payments || [];
+      document.getElementById("cnt-payments").textContent = allList.length;
+
+      const providers = ["all", "toss", "portone", "nicepay", "kakaopay", "naverpay"];
+      const filterButtons = providers.map(pr => {
+        const cnt = pr === "all" ? allList.length : allList.filter(x => x.provider === pr).length;
+        const label = pr === "all" ? `전체 (${cnt})` : `${pr} (${cnt})`;
+        return `<button class="pill ${paymentFilter === pr ? "active" : ""}" onclick="setPaymentFilter('${pr}')">${label}</button>`;
+      }).join("");
+
+      const indexed = allList
+        .map((p, realIdx) => ({ p, realIdx }))
+        .filter(({ p }) => paymentFilter === "all" || p.provider === paymentFilter)
+        .reverse();
+
+      if (!indexed.length) {
+        if (allList.length > 0) {
+          el.innerHTML = `
+            <div class="filter-bar">${filterButtons}</div>
+            <div class="empty">선택한 PG의 결제 내역이 없습니다.</div>`;
+          return;
+        }
+        const curlCmd = buildQuickCurl();
+        el.innerHTML = `
+          <div class="filter-bar">${filterButtons}</div>
+          <div class="empty">
+            <div>아직 기록된 결제가 없습니다. 앱의 PG <code>BASE_URL</code>을 <code>${escapeHtml(window.location.origin)}</code>로 지정해 요청을 보내세요.</div>
+            <div class="empty-snippet">
+              <div class="empty-snippet-head">
+                <span>빠른 연결 확인 (curl · 토스 v2 승인)</span>
+                <button class="sm" onclick="copyQuickCurl(this)">복사</button>
+              </div>
+              <pre>${escapeHtml(curlCmd)}</pre>
+            </div>
+          </div>`;
+        return;
+      }
+
+      const rows = indexed.map(({ p, realIdx }) => {
+        const canCancel = isCancelable(p);
+        const defaultPart = Math.min(3000, Number(p.balance_amount));
+        const cancelCount = (p.cancels || []).length;
+        const cancelBadge = cancelCount > 0 ? ` <span class="badge badge-info">${cancelCount}건</span>` : "";
+        const cancelControls = canCancel ? `
+          <input id="inline-cancel-amt-${realIdx}" class="inline-amt" type="number" value="${defaultPart}" min="1" step="100" title="잔액보다 큰 값을 입력해 초과 취소 에러를 테스트할 수 있습니다" />
+          <button class="sm" onclick="inlineCancel(${realIdx}, false)">부분취소</button>
+          <button class="sm danger" onclick="inlineCancel(${realIdx}, true)">전액취소</button>
+        ` : "";
+        const webhookBtn = WEBHOOK_PROVIDERS.has(p.provider)
+          ? `<button class="sm" onclick="openWebhookDrawer(${realIdx})">웹훅</button>`
+          : "";
+        return `
+        <tr>
+          <td><span class="badge badge-info">${escapeHtml(p.provider)}</span></td>
+          <td class="mono">${escapeHtml(p.order_id || "-")}<br><span style="color:var(--muted)">${escapeHtml(p.payment_key || "")}</span></td>
+          <td>${statusBadge(p.status)}</td>
+          <td class="num">${Number(p.total_amount).toLocaleString()}원</td>
+          <td class="num">${Number(p.canceled_amount).toLocaleString()}원${cancelBadge}</td>
+          <td class="num"><strong>${Number(p.balance_amount).toLocaleString()}원</strong></td>
+          <td>
+            <div class="inline-actions">
+              ${cancelControls}
+              ${webhookBtn}
+              <button class="sm" onclick="inspectPayment(${realIdx})">JSON</button>
+            </div>
+          </td>
+        </tr>`;
+      }).join("");
+
+      el.innerHTML = `
+        <div class="filter-bar">${filterButtons}</div>
+        <table>
+          <thead>
+            <tr>
+              <th>PG</th><th>주문 ID / 결제 키</th><th>상태</th>
+              <th style="text-align:right">총액</th><th style="text-align:right">취소액</th>
+              <th style="text-align:right">잔액</th><th>제어 / 상세</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    function renderFaults() {
+      const el = document.getElementById("panel-faults");
+      const list = cachedState.faults || [];
+      document.getElementById("cnt-faults").textContent = list.length;
+
+      const formBar = `
+        <div class="control-bar">
+          <input id="fault-path" list="fault-path-list" class="mono-input" type="text" value="/v1/payments/confirm" placeholder="경로 선택 또는 입력 (예: /v1/payments/confirm)" style="min-width:220px; flex:1;" />
+          <datalist id="fault-path-list">
+            <option value="/v1/payments/confirm">토스 v2 결제 승인</option>
+            <option value="/v1/payments/*/cancel">토스 v2 결제 취소</option>
+            <option value="/payments/*/billing-key">포트원 V2 빌링키 결제</option>
+            <option value="/payments/*/cancel">포트원 V2 결제 취소</option>
+            <option value="/nicepay/v1/payments/*">나이스페이 v1 승인</option>
+            <option value="/nicepay/v1/payments/*/cancel">나이스페이 v1 취소</option>
+            <option value="/online/v1/payment/approve">카카오페이 v1 승인</option>
+            <option value="/payments/v2/apply/payment">네이버페이 결제 승인</option>
+          </datalist>
+          <select id="fault-mode">
+            <option value="commit_then_fail">commit_then_fail (504 망취소)</option>
+            <option value="http_error">http_error</option>
+            <option value="timeout">timeout</option>
+            <option value="delay">delay</option>
+          </select>
+          <label>HTTP <input id="fault-status" class="mono-input" type="number" value="504" min="400" max="599" style="width:68px;" /></label>
+          <label>횟수 <input id="fault-times" class="mono-input" type="number" value="1" min="0" style="width:56px;" title="0 = 무제한" /></label>
+          <label>지연ms <input id="fault-delay" class="mono-input" type="number" value="0" min="0" step="100" style="width:70px;" /></label>
+          <button class="primary" onclick="addFaultFromForm()">규칙 추가</button>
+          ${list.length ? `<button class="danger" onclick="clearFaults()">전체 해제</button>` : ""}
+        </div>`;
+
+      if (!list.length) {
+        el.innerHTML = `${formBar}<div class="empty"><div>활성 카오스 규칙이 없습니다. 위 폼에서 장애 규칙을 추가하거나 CLI(<code>localkpay fault add</code>)로 등록하세요.</div></div>`;
+        return;
+      }
+      const rows = list.map(f => `
+        <tr>
+          <td class="mono">${escapeHtml(f.id)}</td>
+          <td><span class="badge badge-warn">${escapeHtml(f.mode)}</span></td>
+          <td class="mono">${escapeHtml(f.path)}</td>
+          <td class="mono">${f.status_code}</td>
+          <td class="mono">${f.delay_ms}ms</td>
+          <td class="mono">${f.hit_count} / ${f.times || "∞"}</td>
+        </tr>
+      `).join("");
+      el.innerHTML = `
+        ${formBar}
+        <table>
+          <thead><tr><th>ID</th><th>모드</th><th>경로</th><th>HTTP</th><th>지연</th><th>횟수</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    function renderDeliveries() {
+      const el = document.getElementById("panel-deliveries");
+      const list = cachedDeliveries || [];
+      const whCfg = cachedState.webhook_config || {};
+      document.getElementById("cnt-deliveries").textContent = list.length;
+      const cfgBar = `
+        <div class="control-bar">
+          <input id="wh-cfg-url" class="mono-input" type="text" value="${escapeHtml(whCfg.webhook_url || "")}" placeholder="내 백엔드 웹훅 수신 URL (예: localhost:3000/webhooks)" style="min-width:260px; flex:1;" />
+          <label><input id="wh-cfg-auto" type="checkbox" ${whCfg.auto_webhook ? "checked" : ""} /> 승인·취소 시 자동 발송</label>
+          <button class="primary" onclick="saveWebhookConfig()">설정 저장</button>
+        </div>`;
+      if (!list.length) {
+        el.innerHTML = `${cfgBar}<div class="empty"><div>웹훅 전달 이력이 없습니다. 위에서 수신 URL과 자동 발송을 설정하거나, <strong>결제 내역</strong> 탭에서 <strong>웹훅</strong> 버튼으로 발송해 보세요.</div></div>`;
+        return;
+      }
+      const rows = list.slice().reverse().map((d, idx) => {
+        const realIdx = list.length - 1 - idx;
+        const sv = d.signature_verification || { valid: false, reason: "검증 정보 없음" };
+        const sigCell = sv.valid
+          ? `<span class="badge badge-ok">VALID</span>`
+          : `<span class="badge badge-err">INVALID</span><span class="verify-reason">${escapeHtml(sv.reason)}</span>`;
+        return `
+        <tr>
+          <td><span class="badge badge-info">${escapeHtml(d.provider)}</span></td>
+          <td class="mono">${escapeHtml(d.event_type)}</td>
+          <td class="mono url-cell" title="${escapeHtml(d.target_url)}">${escapeHtml(d.target_url)}</td>
+          <td><span class="badge ${d.success ? "badge-ok" : "badge-err"}">${d.response_status || "ERR"}</span></td>
+          <td>${sigCell}</td>
+          <td class="mono">#${d.attempt}</td>
+          <td class="num">${d.duration_ms != null ? d.duration_ms + "ms" : "-"}</td>
+          <td>
+            <div class="inline-actions">
+              <button class="sm" onclick="verifyDelivery(${realIdx})">재검증</button>
+              <button class="sm" onclick="inspectDelivery(${realIdx})">헤더·서명</button>
+            </div>
+          </td>
+        </tr>`;
+      }).join("");
+      el.innerHTML = `
+        ${cfgBar}
+        <table>
+          <thead>
+            <tr><th>PG</th><th>이벤트</th><th>대상 URL</th><th>응답</th><th>서명 검증</th><th>시도</th><th style="text-align:right">지연</th><th>상세</th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    function inspectPayment(realIdx) {
+      const p = cachedState.payments[realIdx];
+      if (!p) return;
+      showLog("STATE", `payment/${p.payment_key || p.id}`, 200, p);
+    }
+
+    function inspectDelivery(realIdx) {
+      const d = cachedDeliveries[realIdx];
+      if (!d) return;
+      showLog("WEBHOOK", String(d.event_type || "event"), d.response_status || 0, d);
+    }
+
+    async function refreshAll(forceRender = true) {
+      const [sRes, dRes] = await Promise.all([
+        fetch("/_sandbox/state"),
+        fetch("/_sandbox/webhooks/deliveries")
+      ]);
+      const nextState = await sRes.json();
+      const nextDeliveries = await dRes.json();
+      const nextHash = JSON.stringify([nextState, nextDeliveries]);
+      if (!forceRender && nextHash === lastSnapshotHash) return;
+      lastSnapshotHash = nextHash;
+      cachedState = nextState;
+      cachedDeliveries = nextDeliveries;
+      renderStats();
+      renderPayments();
+      renderFaults();
+      renderDeliveries();
+    }
+
+    const originHint = document.getElementById("hint-origin");
+    if (originHint) originHint.textContent = window.location.origin;
+    refreshAll(true);
+    startPolling();
+  </script>
+</body>
+</html>

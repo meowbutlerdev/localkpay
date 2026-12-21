@@ -1,0 +1,345 @@
+"""FastAPI application factory with chaos and idempotency middlewares."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import HTMLResponse, JSONResponse
+
+from localkpay import __version__
+from localkpay.admin.dashboard import render_dashboard_html
+from localkpay.admin.router import router as admin_router
+from localkpay.chaos.engine import ChaosEngine, build_fault_error_body
+from localkpay.config import SandboxConfig
+from localkpay.core.db import Database
+from localkpay.core.errors import DomainError
+from localkpay.core.idempotency import (
+    IdempotencyStore,
+    hash_request_body,
+    infer_provider_and_endpoint,
+)
+from localkpay.providers.kakaopay.router import (
+    build_kakaopay_mock_checkout_router,
+    build_kakaopay_router,
+)
+from localkpay.providers.naverpay.router import (
+    build_naverpay_mock_checkout_router,
+    build_naverpay_router,
+)
+from localkpay.providers.nicepay.router import build_nicepay_router
+from localkpay.providers.portone.router import build_portone_router
+from localkpay.providers.toss.router import build_toss_router
+from localkpay.webhooks.dispatcher import WebhookDispatcher
+
+OPENAPI_TAGS: list[dict[str, str]] = [
+    {
+        "name": "sandbox-admin",
+        "description": (
+            "**localkpay 제어 플레인** (`/_sandbox/*`, `/health`) · "
+            "결제 시드(`seed`), 상태 조회(`state`), 전체 초기화(`reset`), "
+            "카오스 장애 주입(`faults`), 웹훅 트리거·전달 이력·실제 HMAC/SHA-256 검증"
+        ),
+    },
+    {
+        "name": "toss-v2",
+        "description": (
+            "**토스페이먼츠 v2** (`/v1/...`, `/toss/v1/...` 호환) · "
+            "인증: `Authorization: Basic base64(test_sk_localkpay:)` "
+            "(우측 상단 Authorize → `TossBasicAuth`에 Username=`test_sk_localkpay`, Password=비움)"
+        ),
+    },
+    {
+        "name": "portone-v2",
+        "description": (
+            "**포트원(PortOne) V2** (`/payments/...`, `/portone/payments/...` 호환) · "
+            "인증: `Authorization: PortOne test_portone_secret_localkpay` "
+            "(Authorize → `PortOneAuth`)"
+        ),
+    },
+    {
+        "name": "nicepay-v1",
+        "description": (
+            "**나이스페이먼츠 REST API v1** (`/nicepay/v1/...`, 토스 `/v1/...`과 충돌 방지를 위해 "
+            "`/nicepay` 프리픽스 사용 — 앱에서 `BASE_URL=http://localhost:8787/nicepay` 지정) · "
+            "인증: `Basic base64(S2_test_nicepay_client:test_nicepay_secret_localkpay)` "
+            "(Authorize → `NicePayBasicAuth`)"
+        ),
+    },
+    {
+        "name": "kakaopay-v1",
+        "description": (
+            "**카카오페이 온라인결제 v1** (`/online/v1/payment/...`, `/kakaopay/...` 호환) · "
+            "인증: `Authorization: SECRET_KEY test_kakaopay_secret_localkpay` "
+            "(Authorize → `KakaoPayAuth`, 구 `KakaoAK` 사용 시 401 경고)"
+        ),
+    },
+    {
+        "name": "naverpay",
+        "description": (
+            "**네이버페이 결제형 REST API** (`/payments/v2/...`, `/payments/v1/cancel`, "
+            "`/naverpay/...` 호환 · 단일 흐름 내 v2/v1/v2.2 혼합 규격) · "
+            "인증: `X-Naver-Client-Id` & `X-Naver-Client-Secret` "
+            "(Authorize → `NaverPayClientId` + `NaverPayClientSecret`)"
+        ),
+    },
+]
+
+
+def _build_idempotency_conflict_body(provider: str, idempotency_key: str) -> dict[str, object]:
+    message = (
+        f"Idempotency-Key '{idempotency_key}' was already used "
+        "with a different request payload."
+    )
+    if provider == "portone":
+        return {"type": "IDEMPOTENCY_KEY_CONFLICT", "message": message}
+    if provider == "kakaopay":
+        return {
+            "error_code": -780,
+            "error_message": message,
+            "extras": {
+                "method_result_code": "IDEMPOTENCY_KEY_CONFLICT",
+                "method_result_message": message,
+            },
+        }
+    if provider == "nicepay":
+        return {"resultCode": "4090", "resultMsg": message}
+    return {"code": "IDEMPOTENCY_KEY_CONFLICT", "message": message}
+
+
+def create_app(config: SandboxConfig | None = None) -> FastAPI:
+    """Create and configure a stateful localkpay FastAPI instance."""
+    cfg = config or SandboxConfig()
+    db = Database(cfg.normalized_db_path)
+    chaos = ChaosEngine(db)
+    idempotency = IdempotencyStore(db)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            db.close()
+
+    app = FastAPI(
+        title="localkpay",
+        version=__version__,
+        description=(
+            "Stateful local PG & webhook mock sandbox for Korean payment gateways "
+            "(Toss Payments v2, PortOne V2, NicePayments v1, KakaoPay v1, NaverPay)."
+        ),
+        openapi_tags=OPENAPI_TAGS,
+        docs_url=None,
+        lifespan=lifespan,
+    )
+    app.state.config = cfg
+    app.state.db = db
+    app.state.chaos = chaos
+    app.state.idempotency = idempotency
+    app.state.webhook_dispatcher = WebhookDispatcher(db, cfg)
+
+    if cfg.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.cors_origins,
+            allow_credentials="*" not in cfg.cors_origins,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    @app.exception_handler(DomainError)
+    async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
+        provider, _ = infer_provider_and_endpoint(request.url.path)
+        if provider == "portone":
+            body: dict[str, object] = {"type": exc.code, "message": exc.message}
+        elif provider == "kakaopay":
+            body = {
+                "error_code": -780,
+                "error_message": exc.message,
+                "extras": {
+                    "method_result_code": exc.code,
+                    "method_result_message": exc.message,
+                },
+            }
+        elif provider == "nicepay":
+            body = {"resultCode": exc.code, "resultMsg": exc.message}
+        else:
+            body = {"code": exc.code, "message": exc.message}
+        return JSONResponse(status_code=exc.status_code, content=body)
+
+    @app.middleware("http")
+    async def sandbox_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        path = request.url.path
+        if path.startswith("/_sandbox") or path.startswith("/_mock") or path in {
+            "/",
+            "/favicon.ico",
+            "/health",
+            "/docs",
+            "/openapi.json",
+        }:
+            return await call_next(request)
+
+        provider, norm_endpoint = infer_provider_and_endpoint(path)
+        idempotency_key = request.headers.get("Idempotency-Key")
+        request_hash: str | None = None
+
+        if request.method.upper() == "POST" and idempotency_key:
+            raw_body = await request.body()
+            request_hash = hash_request_body(raw_body)
+            lookup = idempotency.check(
+                provider=provider,
+                endpoint=norm_endpoint,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+            )
+            if lookup.outcome == "conflict":
+                return JSONResponse(
+                    status_code=409,
+                    content=_build_idempotency_conflict_body(provider, idempotency_key),
+                )
+            if lookup.outcome == "replay":
+                replay_headers = dict(lookup.response_headers or {})
+                replay_headers["X-Idempotency-Replayed"] = "true"
+                return Response(
+                    content=lookup.response_body,
+                    status_code=lookup.status_code,
+                    media_type="application/json",
+                    headers=replay_headers,
+                )
+
+        rule = chaos.match_and_consume(path, request.method)
+        if rule is not None:
+            if rule.mode == "delay":
+                if rule.delay_ms > 0:
+                    await asyncio.sleep(rule.delay_ms / 1000.0)
+            elif rule.mode == "timeout":
+                delay = rule.delay_ms if rule.delay_ms > 0 else 500
+                await asyncio.sleep(delay / 1000.0)
+                return JSONResponse(
+                    status_code=rule.status_code,
+                    content=build_fault_error_body(provider, rule),
+                    headers={"X-Localkpay-Fault": "timeout"},
+                )
+            elif rule.mode == "http_error":
+                if rule.delay_ms > 0:
+                    await asyncio.sleep(rule.delay_ms / 1000.0)
+                return JSONResponse(
+                    status_code=rule.status_code,
+                    content=build_fault_error_body(provider, rule),
+                    headers={"X-Localkpay-Fault": "http_error"},
+                )
+
+        response = await call_next(request)
+
+        # Read response body so we can both save idempotency and handle commit_then_fail
+        body_chunks: list[bytes] = []
+        async for chunk in response.body_iterator:  # type: ignore[attr-defined]
+            if isinstance(chunk, str):
+                body_chunks.append(chunk.encode("utf-8"))
+            else:
+                body_chunks.append(bytes(chunk))
+        resp_body_bytes = b"".join(body_chunks)
+
+        if (
+            request.method.upper() == "POST"
+            and idempotency_key
+            and request_hash is not None
+            and response.status_code < 500
+            and not (rule is not None and rule.mode == "commit_then_fail")
+        ):
+            idempotency.save(
+                provider=provider,
+                endpoint=norm_endpoint,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+                status_code=response.status_code,
+                response_body=resp_body_bytes.decode("utf-8", errors="replace"),
+                response_headers={},
+            )
+
+        if rule is not None and rule.mode == "commit_then_fail":
+            if rule.delay_ms > 0:
+                await asyncio.sleep(rule.delay_ms / 1000.0)
+            return JSONResponse(
+                status_code=rule.status_code,
+                content=build_fault_error_body(provider, rule),
+                headers={"X-Localkpay-Fault": "commit_then_fail"},
+            )
+
+        return Response(
+            content=resp_body_bytes,
+            status_code=response.status_code,
+            headers=dict(response.headers),
+            media_type=response.media_type,
+        )
+
+    @app.get("/", include_in_schema=False)
+    def dashboard() -> HTMLResponse:
+        return HTMLResponse(content=render_dashboard_html(cfg), status_code=200)
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> Response:
+        return Response(status_code=204)
+
+    @app.get("/docs", include_in_schema=False)
+    def custom_swagger_ui() -> HTMLResponse:
+        swagger_resp = get_swagger_ui_html(
+            openapi_url=app.openapi_url or "/openapi.json",
+            title=f"{app.title} — API Docs",
+            swagger_ui_parameters={
+                "docExpansion": "none",
+                "persistAuthorization": True,
+                "displayRequestDuration": True,
+            },
+        )
+        fix_scroll_script = (
+            "<script>"
+            "(function(){"
+            "var obs=new MutationObserver(function(muts){"
+            "muts.forEach(function(m){"
+            "m.addedNodes.forEach(function(n){"
+            "if(n.nodeType===1&&(n.classList.contains('dialog-ux')||"
+            "(n.querySelector&&n.querySelector('.modal-ux')))){"
+            "setTimeout(function(){"
+            "if(document.activeElement)document.activeElement.blur();"
+            "document.querySelectorAll('.modal-ux,.modal-ux-content,.dialog-ux')"
+            ".forEach(function(el){el.scrollTop=0;});"
+            "},0);"
+            "}"
+            "});"
+            "});"
+            "});"
+            "obs.observe(document.body,{childList:true,subtree:true});"
+            "})();"
+            "</script></body>"
+        )
+        raw = swagger_resp.body
+        html_bytes = bytes(raw) if not isinstance(raw, bytes) else raw
+        html_str = html_bytes.decode("utf-8")
+        return HTMLResponse(content=html_str.replace("</body>", fix_scroll_script, 1))
+
+    @app.get("/health", tags=["sandbox-admin"])
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app.include_router(admin_router)
+    app.include_router(build_toss_router(""))
+    app.include_router(build_toss_router("/toss"), include_in_schema=False)
+    app.include_router(build_nicepay_router("/nicepay"))
+    # Mount NaverPay before PortOne so static /payments/v1/cancel matches NaverPay
+    app.include_router(build_naverpay_router(""))
+    app.include_router(build_naverpay_router("/naverpay"), include_in_schema=False)
+    app.include_router(build_naverpay_mock_checkout_router(), include_in_schema=False)
+    app.include_router(build_portone_router(""))
+    app.include_router(build_portone_router("/portone"), include_in_schema=False)
+    app.include_router(build_kakaopay_router(""))
+    app.include_router(build_kakaopay_router("/kakaopay"), include_in_schema=False)
+    app.include_router(build_kakaopay_mock_checkout_router(), include_in_schema=False)
+    return app
