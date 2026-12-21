@@ -1,0 +1,396 @@
+"""Milestone 5 tests: Real local HTTP webhook receiver E2E + webhook chaos options."""
+
+from __future__ import annotations
+
+import base64
+from typing import TYPE_CHECKING
+
+import httpx
+
+from localkpay.config import SandboxConfig
+from localkpay.webhooks.signer import verify_portone_webhook, verify_toss_webhook
+
+if TYPE_CHECKING:
+    from conftest import WebhookReceiverHandle
+
+
+def _toss_auth(secret: str = "test_sk_localkpay") -> dict[str, str]:
+    token = base64.b64encode(f"{secret}:".encode()).decode("ascii")
+    return {"Authorization": f"Basic {token}"}
+
+
+async def test_toss_deposit_callback_and_webhook_chaos(
+    client: httpx.AsyncClient,
+    webhook_receiver: WebhookReceiverHandle,
+    sandbox_config: SandboxConfig,
+) -> None:
+    # 1. Issue virtual account
+    va = await client.post(
+        "/v1/virtual-accounts",
+        headers=_toss_auth(),
+        json={
+            "amount": 50000,
+            "orderId": "ord_wh_va",
+            "orderName": "가상계좌 웹훅 테스트",
+            "customerName": "김철수",
+        },
+    )
+    assert va.status_code == 200
+    va_secret = va.json()["secret"]
+    payment_key = va.json()["paymentKey"]
+
+    # 2. Trigger deposit.done with repeat=3 to real local HTTP receiver
+    trig = await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "toss",
+            "event": "deposit.done",
+            "id": "ord_wh_va",
+            "url": webhook_receiver.url,
+            "repeat": 3,
+        },
+    )
+    assert trig.status_code == 200
+    assert len(webhook_receiver.received) == 3
+
+    # Verify DB transitioned to DONE
+    q = await client.get(f"/v1/payments/{payment_key}", headers=_toss_auth())
+    assert q.json()["status"] == "DONE"
+
+    # Verify repeat semantics: same eventId, different transmission-id, retried-count 0,1,2
+    event_ids = {
+        m.json_body["eventId"] for m in webhook_receiver.received if m.json_body is not None
+    }
+    trans_ids = {
+        m.headers["tosspayments-webhook-transmission-id"] for m in webhook_receiver.received
+    }
+    retry_counts = [
+        m.headers["tosspayments-webhook-transmission-retried-count"]
+        for m in webhook_receiver.received
+    ]
+    assert len(event_ids) == 1
+    assert len(trans_ids) == 3
+    assert retry_counts == ["0", "1", "2"]
+
+    for msg in webhook_receiver.received:
+        assert msg.json_body is not None
+        assert msg.json_body["eventType"] == "DEPOSIT_CALLBACK"
+        assert msg.json_body["secret"] == va_secret
+        assert msg.json_body["status"] == "DONE"
+        v = verify_toss_webhook(
+            raw_body=msg.raw_body,
+            headers=msg.headers,
+            secret=sandbox_config.webhook_secret,
+        )
+        assert v.valid
+
+    # 3. Corrupt signature -> verifier must reject
+    webhook_receiver.clear()
+    await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "toss",
+            "event": "payment.paid",
+            "id": "ord_wh_va",
+            "url": webhook_receiver.url,
+            "corrupt_signature": True,
+        },
+    )
+    assert len(webhook_receiver.received) == 1
+    bad_sig = verify_toss_webhook(
+        raw_body=webhook_receiver.received[0].raw_body,
+        headers=webhook_receiver.received[0].headers,
+        secret=sandbox_config.webhook_secret,
+    )
+    assert not bad_sig.valid
+
+    # 4. Stale timestamp (600s) -> verifier rejects replay
+    webhook_receiver.clear()
+    await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "toss",
+            "event": "payment.paid",
+            "id": "ord_wh_va",
+            "url": webhook_receiver.url,
+            "stale_timestamp_sec": 600,
+        },
+    )
+    stale_v = verify_toss_webhook(
+        raw_body=webhook_receiver.received[0].raw_body,
+        headers=webhook_receiver.received[0].headers,
+        secret=sandbox_config.webhook_secret,
+        max_age_sec=300,
+    )
+    assert not stale_v.valid
+    assert "Stale" in stale_v.reason
+
+    # 5. Secret rotation -> valid with both new and previous secret
+    webhook_receiver.clear()
+    await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "toss",
+            "event": "payment.paid",
+            "id": "ord_wh_va",
+            "url": webhook_receiver.url,
+            "rotate_secret": True,
+        },
+    )
+    rot_msg = webhook_receiver.received[0]
+    assert verify_toss_webhook(
+        raw_body=rot_msg.raw_body,
+        headers=rot_msg.headers,
+        secret=sandbox_config.webhook_secret,
+    ).valid
+    assert verify_toss_webhook(
+        raw_body=rot_msg.raw_body,
+        headers=rot_msg.headers,
+        secret=sandbox_config.previous_webhook_secret,
+    ).valid
+
+    # 6. Out-of-order -> CANCELED arrives before DONE
+    webhook_receiver.clear()
+    await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "toss",
+            "event": "payment.paid",
+            "id": "ord_wh_va",
+            "url": webhook_receiver.url,
+            "out_of_order": True,
+        },
+    )
+    assert len(webhook_receiver.received) == 2
+    statuses = [
+        m.json_body["data"]["status"]
+        for m in webhook_receiver.received
+        if m.json_body is not None
+    ]
+    assert statuses == ["CANCELED", "DONE"]
+
+    # 7. Deliveries recorded in /_sandbox/webhooks/deliveries
+    deliveries = (await client.get("/_sandbox/webhooks/deliveries")).json()
+    assert len(deliveries) == 8
+    assert all(d["response_status"] == 200 and d["success"] for d in deliveries)
+
+
+async def test_portone_webhook_chaos_e2e(
+    client: httpx.AsyncClient,
+    webhook_receiver: WebhookReceiverHandle,
+    sandbox_config: SandboxConfig,
+) -> None:
+    await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "portone",
+            "amount": 18000,
+            "order_id": "po_wh_1",
+            "status": "READY",
+        },
+    )
+
+    # Repeat=2 + rotate_secret
+    r = await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "portone",
+            "event": "payment.paid",
+            "id": "po_wh_1",
+            "url": webhook_receiver.url,
+            "repeat": 2,
+            "rotate_secret": True,
+        },
+    )
+    assert r.status_code == 200
+    assert len(webhook_receiver.received) == 2
+    assert (
+        webhook_receiver.received[0].headers["webhook-id"]
+        == webhook_receiver.received[1].headers["webhook-id"]
+    )
+    for msg in webhook_receiver.received:
+        assert msg.json_body is not None
+        assert msg.json_body["type"] == "Transaction.Paid"
+        assert verify_portone_webhook(
+            raw_body=msg.raw_body,
+            headers=msg.headers,
+            secret=sandbox_config.webhook_secret,
+        ).valid
+        assert verify_portone_webhook(
+            raw_body=msg.raw_body,
+            headers=msg.headers,
+            secret=sandbox_config.previous_webhook_secret,
+        ).valid
+
+    # Out-of-order: Transaction.Cancelled before Transaction.Paid
+    webhook_receiver.clear()
+    await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "portone",
+            "event": "payment.paid",
+            "id": "po_wh_1",
+            "url": webhook_receiver.url,
+            "out_of_order": True,
+        },
+    )
+    types = [
+        m.json_body["type"] for m in webhook_receiver.received if m.json_body is not None
+    ]
+    assert types == ["Transaction.Cancelled", "Transaction.Paid"]
+
+    # Corrupt signature + stale timestamp
+    webhook_receiver.clear()
+    await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "portone",
+            "event": "payment.paid",
+            "id": "po_wh_1",
+            "url": webhook_receiver.url,
+            "corrupt_signature": True,
+            "stale_timestamp_sec": 600,
+        },
+    )
+    v = verify_portone_webhook(
+        raw_body=webhook_receiver.received[0].raw_body,
+        headers=webhook_receiver.received[0].headers,
+        secret=sandbox_config.webhook_secret,
+        max_age_sec=300,
+    )
+    assert not v.valid
+
+    # Verify /_sandbox/webhooks/deliveries includes real HMAC verification status
+    deliveries = (await client.get("/_sandbox/webhooks/deliveries")).json()
+    assert any(d["signature_verification"]["valid"] for d in deliveries)
+    assert any(not d["signature_verification"]["valid"] for d in deliveries)
+
+    # Verify /_sandbox/webhooks/verify endpoint directly
+    vr_res = await client.post(
+        "/_sandbox/webhooks/verify",
+        json={
+            "provider": "portone",
+            "headers": webhook_receiver.received[0].headers,
+            "body": webhook_receiver.received[0].raw_body,
+        },
+    )
+    assert vr_res.status_code == 200
+    assert vr_res.json()["valid"] is False
+
+
+async def test_auto_webhook_toss_portone_and_commit_then_fail(
+    webhook_receiver: WebhookReceiverHandle,
+) -> None:
+    from localkpay.app import create_app
+
+    cfg = SandboxConfig(
+        host="127.0.0.1",
+        port=8787,
+        db_path=":memory:",
+        webhook_url=webhook_receiver.url,
+        auto_webhook=True,
+    )
+    auto_app = create_app(cfg)
+    transport = httpx.ASGITransport(app=auto_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8787") as ac:
+        # 1. Toss confirm -> auto PAYMENT_STATUS_CHANGED (DONE)
+        r_confirm = await ac.post(
+            "/v1/payments/confirm",
+            headers=_toss_auth(),
+            json={"paymentKey": "tauto_1", "orderId": "ord_auto_1", "amount": 10000},
+        )
+        assert r_confirm.status_code == 200
+        assert len(webhook_receiver.received) == 1
+        m1 = webhook_receiver.received[0]
+        assert m1.json_body is not None
+        assert m1.json_body["eventType"] == "PAYMENT_STATUS_CHANGED"
+        assert m1.json_body["data"]["status"] == "DONE"
+        assert verify_toss_webhook(
+            raw_body=m1.raw_body, headers=m1.headers, secret=cfg.webhook_secret
+        ).valid
+
+        # 2. Toss partial cancel -> PARTIAL_CANCELED, then full cancel -> CANCELED
+        webhook_receiver.clear()
+        r_part = await ac.post(
+            "/v1/payments/tauto_1/cancel",
+            headers=_toss_auth(),
+            json={"cancelReason": "부분취소", "cancelAmount": 3000},
+        )
+        assert r_part.status_code == 200
+        r_full = await ac.post(
+            "/v1/payments/tauto_1/cancel",
+            headers=_toss_auth(),
+            json={"cancelReason": "잔여취소"},
+        )
+        assert r_full.status_code == 200
+        assert len(webhook_receiver.received) == 2
+        statuses = [
+            m.json_body["data"]["status"]
+            for m in webhook_receiver.received
+            if m.json_body is not None
+        ]
+        assert statuses == ["PARTIAL_CANCELED", "CANCELED"]
+
+        # 3. PortOne billing-key -> Transaction.Paid, partial & full cancel
+        webhook_receiver.clear()
+        po_auth = {"Authorization": f"PortOne {cfg.portone_api_secret}"}
+        r_po = await ac.post(
+            "/payments/po_auto_1/billing-key",
+            headers=po_auth,
+            json={
+                "billingKey": "bk_auto_ok",
+                "orderName": "자동웹훅 구독",
+                "amount": {"total": 20000, "taxFree": 0},
+            },
+        )
+        assert r_po.status_code == 200
+        r_po_part = await ac.post(
+            "/payments/po_auto_1/cancel",
+            headers=po_auth,
+            json={"reason": "부분취소", "amount": 5000},
+        )
+        assert r_po_part.status_code == 200
+        r_po_full = await ac.post(
+            "/payments/po_auto_1/cancel",
+            headers=po_auth,
+            json={"reason": "전액취소"},
+        )
+        assert r_po_full.status_code == 200
+        assert len(webhook_receiver.received) == 3
+        ev_types = [
+            m.json_body["type"] for m in webhook_receiver.received if m.json_body is not None
+        ]
+        assert ev_types == [
+            "Transaction.Paid",
+            "Transaction.PartialCancelled",
+            "Transaction.Cancelled",
+        ]
+        for msg in webhook_receiver.received:
+            assert verify_portone_webhook(
+                raw_body=msg.raw_body, headers=msg.headers, secret=cfg.webhook_secret
+            ).valid
+
+        # 4. commit_then_fail: client gets 504, DB committed DONE, auto webhook still fires cleanly
+        webhook_receiver.clear()
+        await ac.post(
+            "/_sandbox/faults",
+            json={
+                "path": "/v1/payments/confirm",
+                "mode": "commit_then_fail",
+                "status_code": 504,
+                "times": 1,
+            },
+        )
+        r_504 = await ac.post(
+            "/v1/payments/confirm",
+            headers=_toss_auth(),
+            json={"paymentKey": "tauto_504", "orderId": "ord_auto_504", "amount": 15000},
+        )
+        assert r_504.status_code == 504
+        assert r_504.headers.get("X-Localkpay-Fault") == "commit_then_fail"
+        q_504 = await ac.get("/v1/payments/tauto_504", headers=_toss_auth())
+        assert q_504.status_code == 200
+        assert q_504.json()["status"] == "DONE"
+        assert len(webhook_receiver.received) == 1
+        assert webhook_receiver.received[0].json_body is not None
+        assert webhook_receiver.received[0].json_body["data"]["status"] == "DONE"

@@ -1,0 +1,247 @@
+"""Milestone C tests: NaverPay Payment REST API provider + Mock checkout."""
+
+from __future__ import annotations
+
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+
+
+def _naver_headers(
+    client_id: str = "test_npay_client_id",
+    client_secret: str = "test_npay_client_secret",
+    chain_id: str | None = "chain_demo_1",
+) -> dict[str, str]:
+    headers = {
+        "X-Naver-Client-Id": client_id,
+        "X-Naver-Client-Secret": client_secret,
+    }
+    if chain_id is not None:
+        headers["X-NaverPay-Chain-Id"] = chain_id
+    return headers
+
+
+async def test_naverpay_auth_validation(client: httpx.AsyncClient) -> None:
+    missing = await client.post(
+        "/payments/v2/reserve",
+        json={
+            "merchantPayKey": "np_auth_1",
+            "productName": "인증 테스트",
+            "totalPayAmount": 10000,
+            "taxScopeAmount": 10000,
+            "taxExScopeAmount": 0,
+            "returnUrl": "http://localhost:8787/cb/naver",
+        },
+    )
+    assert missing.status_code == 401
+    assert missing.json()["code"] == "AuthenticationFailed"
+
+    wrong = await client.post(
+        "/naverpay/payments/v2/reserve",
+        headers=_naver_headers(client_secret="wrong_secret"),
+        json={
+            "merchantPayKey": "np_auth_2",
+            "productName": "인증 테스트",
+            "totalPayAmount": 10000,
+            "taxScopeAmount": 10000,
+            "taxExScopeAmount": 0,
+            "returnUrl": "http://localhost:8787/cb/naver",
+        },
+    )
+    assert wrong.status_code == 401
+    assert wrong.json()["code"] == "AuthenticationFailed"
+
+
+async def test_naverpay_full_lifecycle_reserve_checkout_apply_cancel_and_history(
+    client: httpx.AsyncClient,
+) -> None:
+    # 1. Reserve
+    res_r = await client.post(
+        "/payments/v2/reserve",
+        headers=_naver_headers(),
+        json={
+            "merchantPayKey": "np_ord_100",
+            "productName": "기계식 키보드",
+            "totalPayAmount": 50000,
+            "taxScopeAmount": 50000,
+            "taxExScopeAmount": 0,
+            "returnUrl": "http://localhost:8787/cb/naver",
+        },
+    )
+    assert res_r.status_code == 200
+    res_body = res_r.json()["body"]
+    reserve_id = res_body["reserveId"]
+    assert reserve_id.startswith("RSV_")
+    assert f"/_mock/naverpay/checkout/{reserve_id}" in res_body["checkoutUrl"]
+
+    # 2. Mock checkout HTML
+    page = await client.get(f"/_mock/naverpay/checkout/{reserve_id}")
+    assert page.status_code == 200
+    assert "Mock 결제창" in page.text
+    assert "결제 승인" in page.text
+
+    # 3. Approve on Mock checkout -> 302 redirect with one-time paymentId
+    redir = await client.get(
+        f"/_mock/naverpay/checkout/{reserve_id}?action=approve",
+        follow_redirects=False,
+    )
+    assert redir.status_code == 302
+    qs = parse_qs(urlparse(redir.headers["location"]).query)
+    assert qs["resultCode"] == ["Success"]
+    payment_id = qs["paymentId"][0]
+    assert payment_id.startswith("NPAY_")
+
+    # 4. Apply payment with Idempotency-Key
+    idem_headers = {**_naver_headers(), "Idempotency-Key": "np-apply-key-1"}
+    apply_r = await client.post(
+        "/payments/v2/apply/payment",
+        headers=idem_headers,
+        json={"paymentId": payment_id},
+    )
+    assert apply_r.status_code == 200
+    apply_data = apply_r.json()
+    assert apply_data["code"] == "Success"
+    assert apply_data["body"]["detail"]["status"] == "ADMISSION"
+    assert apply_data["body"]["detail"]["totalPayAmount"] == 50000
+
+    # Same Idempotency-Key + same body -> replay
+    replay_r = await client.post(
+        "/naverpay/payments/v2/apply/payment",
+        headers=idem_headers,
+        json={"paymentId": payment_id},
+    )
+    assert replay_r.status_code == 200
+    assert replay_r.headers.get("X-Idempotency-Replayed") == "true"
+
+    # Same Idempotency-Key + different body -> 409 Conflict
+    conflict_r = await client.post(
+        "/payments/v2/apply/payment",
+        headers=idem_headers,
+        json={"paymentId": "NPAY_DIFFERENT"},
+    )
+    assert conflict_r.status_code == 409
+
+    # Re-applying without Idempotency-Key -> rejected (already approved)
+    dup_apply = await client.post(
+        "/payments/v2/apply/payment",
+        headers=_naver_headers(),
+        json={"paymentId": payment_id},
+    )
+    assert dup_apply.status_code == 400
+    assert dup_apply.json()["code"] == "AlreadyApproved"
+
+    # 5. Partial cancel 20,000
+    c1 = await client.post(
+        "/payments/v1/cancel",
+        headers=_naver_headers(),
+        json={
+            "paymentId": payment_id,
+            "cancelAmount": 20000,
+            "cancelReason": "일부 옵션 취소",
+            "cancelRequester": "2",
+            "taxScopeAmount": 20000,
+            "taxExScopeAmount": 0,
+        },
+    )
+    assert c1.status_code == 200
+    c1_body = c1.json()["body"]
+    assert c1_body["status"] == "PARTIAL_CANCELED"
+    assert c1_body["totalRestAmount"] == 30000
+
+    # 6. Exceed remaining cancel -> CancelAmountExceeded
+    c_exceed = await client.post(
+        "/naverpay/payments/v1/cancel",
+        headers=_naver_headers(),
+        json={
+            "paymentId": payment_id,
+            "cancelAmount": 35000,
+            "cancelReason": "초과 취소 시도",
+            "cancelRequester": "2",
+        },
+    )
+    assert c_exceed.status_code == 400
+    assert c_exceed.json()["code"] == "CancelAmountExceeded"
+
+    # 7. Remaining full cancel 30,000 -> CANCELED
+    c2 = await client.post(
+        "/naverpay/payments/v1/cancel",
+        headers=_naver_headers(),
+        json={
+            "paymentId": payment_id,
+            "cancelAmount": 30000,
+            "cancelReason": "잔여 전액 취소",
+            "cancelRequester": "2",
+        },
+    )
+    assert c2.status_code == 200
+    c2_body = c2.json()["body"]
+    assert c2_body["status"] == "CANCELED"
+    assert c2_body["totalRestAmount"] == 0
+
+    # 8. History inquiry
+    hist_r = await client.post(
+        "/payments/v2.2/list/history",
+        headers=_naver_headers(),
+        json={"paymentId": payment_id},
+    )
+    assert hist_r.status_code == 200
+    hist_body = hist_r.json()["body"]
+    assert hist_body["status"] == "CANCELED"
+    assert hist_body["totalPayAmount"] == 50000
+    assert hist_body["canceledAmount"] == 50000
+    assert hist_body["balanceAmount"] == 0
+    assert hist_body["totalCount"] == 3  # 1 PAYMENT + 2 CANCEL
+
+
+async def test_naverpay_seed_checkout_cancel_and_openapi_dedup(
+    client: httpx.AsyncClient,
+) -> None:
+    # Seed naverpay payment
+    seeded = await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "naverpay",
+            "amount": 15000,
+            "order_id": "np_seed_1",
+            "status": "ADMISSION",
+        },
+    )
+    assert seeded.status_code == 200
+    assert seeded.json()["provider"] == "naverpay"
+    assert seeded.json()["status"] == "ADMISSION"
+
+    state = (await client.get("/_sandbox/state", params={"provider": "naverpay"})).json()
+    assert len(state["payments"]) == 1
+    assert state["payments"][0]["order_id"] == "np_seed_1"
+
+    # Mock checkout cancel action
+    res = await client.post(
+        "/payments/v2/reserve",
+        headers=_naver_headers(chain_id=None),
+        json={
+            "merchantPayKey": "np_cancel_flow",
+            "productName": "취소 테스트",
+            "totalPayAmount": 8000,
+            "taxScopeAmount": 8000,
+            "taxExScopeAmount": 0,
+            "returnUrl": "http://localhost:8787/cb/naver",
+        },
+    )
+    reserve_id = res.json()["body"]["reserveId"]
+    cancel_redir = await client.get(
+        f"/_mock/naverpay/checkout/{reserve_id}?action=cancel",
+        follow_redirects=False,
+    )
+    assert cancel_redir.status_code == 302
+    qs = parse_qs(urlparse(cancel_redir.headers["location"]).query)
+    assert qs["resultCode"] == ["Fail"]
+    assert qs["resultMessage"] == ["userCancel"]
+
+    # OpenAPI exposes primary paths only, not /naverpay duplicate prefix
+    spec = (await client.get("/openapi.json")).json()
+    paths = spec["paths"]
+    assert "/payments/v2/reserve" in paths
+    assert "/payments/v2/apply/payment" in paths
+    assert "/payments/v1/cancel" in paths
+    assert "/payments/v2.2/list/history" in paths
+    assert "/naverpay/payments/v2/reserve" not in paths
