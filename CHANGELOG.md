@@ -4,6 +4,20 @@
 
 이 문서는 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 형식을 따르며, 이 프로젝트는 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)을 준수합니다.
 
+## [1.0.1] - 2026-12-22
+
+### Fixed
+- `CORSMiddleware` 등록 순서를 조정하고 `OPTIONS` 프리플라이트를 미들웨어에서 즉시 통과시켜, 카오스·`409` 응답에도 CORS 헤더가 정상 포함되고 프리플라이트가 카오스 `times` 카운터를 소모하지 않도록 수정
+- `401`, `403`, `422` 실패 응답이 `Idempotency-Key` 캐시에 저장되어 수정 후 재시도를 막던 문제 수정
+- `GET /_sandbox/webhooks/deliveries`의 서명 검증이 현재 시각이 아닌 각 웹훅 발송 시각(`created_at`)을 기준으로 타임스탬프를 검사하도록 수정해 5분 경과 후 정상 이력이 `INVALID`로 오탐되던 문제 해결
+- `POST /_sandbox/seed`에서 카카오페이 상태(`DONE`/`PAID` → `SUCCESS_PAYMENT`, `CANCELED` → `CANCEL_PAYMENT` 등)를 정규화하고, 전액 취소 상태 시드 시 `balance_amount == 0` 불변량을 유지하도록 수정
+- 카카오페이·네이버페이 Mock 결제창이 `READY` 상태가 아닌 결제에 대한 액션(`approve`/`cancel`/`fail`)을 차단하도록 상태 검증 추가
+- 나이스페이먼츠 웹훅 트리거 시 `ready` 결제의 DB 상태(`paid`/`cancelled`)와 `approved_at`이 함께 갱신되도록 수정
+
+### Security
+- 카카오페이·네이버페이 Mock 결제창 리다이렉트 URL에 `http://`, `https://`, 안전한 상대 경로(`/...`)만 허용하도록 스킴 검증 추가
+- `SECURITY.md`에 대응·공개 절차, 상세 보안 범위, 세이프 하버(Safe Harbor) 조항 보강
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

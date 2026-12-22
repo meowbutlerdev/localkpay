@@ -142,15 +142,6 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
     app.state.idempotency = idempotency
     app.state.webhook_dispatcher = WebhookDispatcher(db, cfg)
 
-    if cfg.cors_origins:
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=cfg.cors_origins,
-            allow_credentials="*" not in cfg.cors_origins,
-            allow_methods=["*"],
-            allow_headers=["*"],
-        )
-
     @app.exception_handler(DomainError)
     async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
         provider, _ = infer_provider_and_endpoint(request.url.path)
@@ -177,13 +168,18 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
         path = request.url.path
-        if path.startswith("/_sandbox") or path.startswith("/_mock") or path in {
-            "/",
-            "/favicon.ico",
-            "/health",
-            "/docs",
-            "/openapi.json",
-        }:
+        if (
+            request.method.upper() == "OPTIONS"
+            or path.startswith("/_sandbox")
+            or path.startswith("/_mock")
+            or path in {
+                "/",
+                "/favicon.ico",
+                "/health",
+                "/docs",
+                "/openapi.json",
+            }
+        ):
             return await call_next(request)
 
         provider, norm_endpoint = infer_provider_and_endpoint(path)
@@ -252,6 +248,7 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
             and idempotency_key
             and request_hash is not None
             and response.status_code < 500
+            and response.status_code not in {401, 403, 422}
             and not (rule is not None and rule.mode == "commit_then_fail")
         ):
             idempotency.save(
@@ -278,6 +275,18 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
             status_code=response.status_code,
             headers=dict(response.headers),
             media_type=response.media_type,
+        )
+
+    # Register CORSMiddleware after sandbox_middleware so Starlette's LIFO stack
+    # runs CORS outermost (handling OPTIONS preflight and adding CORS headers to
+    # early chaos/idempotency responses).
+    if cfg.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.cors_origins,
+            allow_credentials="*" not in cfg.cors_origins,
+            allow_methods=["*"],
+            allow_headers=["*"],
         )
 
     @app.get("/", include_in_schema=False)

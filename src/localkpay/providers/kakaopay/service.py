@@ -7,7 +7,7 @@ from typing import Any
 
 from localkpay.core.db import Database, dumps_json, loads_json, now_kst_iso
 from localkpay.core.errors import DomainError
-from localkpay.core.models import compute_amounts, evaluate_cancel
+from localkpay.core.models import compute_amounts, evaluate_cancel, validate_redirect_url
 from localkpay.core.repository import (
     fetch_cancels_for_payment,
     insert_cancel,
@@ -32,6 +32,9 @@ class KakaoPayService:
         self._db = db
 
     def ready(self, req: KakaoReadyRequest, base_url: str) -> dict[str, Any]:
+        approval_url = validate_redirect_url(req.approval_url, field_name="approval_url")
+        cancel_url = validate_redirect_url(req.cancel_url, field_name="cancel_url")
+        fail_url = validate_redirect_url(req.fail_url, field_name="fail_url")
         breakdown = compute_amounts(req.total_amount, req.tax_free_amount)
         internal_id = f"pay_{uuid.uuid4().hex[:16]}"
         tid = f"T{uuid.uuid4().hex[:19].upper()}"
@@ -40,9 +43,9 @@ class KakaoPayService:
         metadata = {
             "partner_user_id": req.partner_user_id,
             "quantity": req.quantity,
-            "approval_url": req.approval_url,
-            "cancel_url": req.cancel_url,
-            "fail_url": req.fail_url,
+            "approval_url": approval_url,
+            "cancel_url": cancel_url,
+            "fail_url": fail_url,
             "original_tax_free": breakdown.tax_free_amount,
             "original_vat": breakdown.vat,
         }
@@ -103,6 +106,15 @@ class KakaoPayService:
                     status_code=404,
                 )
             payment = dict(row)
+            if payment["status"] != "READY":
+                raise DomainError(
+                    code="INVALID_PAYMENT_STATUS",
+                    message=(
+                        "결제 대기(READY) 상태에서만 결제창 액션을 처리할 수 있습니다 "
+                        f"(현재 상태: {payment['status']})."
+                    ),
+                    status_code=400,
+                )
             meta = loads_json(payment.get("metadata_json"))
             now_ts = now_kst_iso()
 
@@ -116,7 +128,10 @@ class KakaoPayService:
                     """,
                     (pg_token, now_ts, payment["id"]),
                 )
-                approval_url = str(meta.get("approval_url", "/approved")).replace("{tid}", tid)
+                approval_url = validate_redirect_url(
+                    str(meta.get("approval_url", "/approved")).replace("{tid}", tid),
+                    field_name="approval_url",
+                )
                 return append_query_param(approval_url, "pg_token", pg_token)
 
             if action == "cancel":
@@ -124,14 +139,20 @@ class KakaoPayService:
                     "UPDATE payments SET status = 'QUIT_PAYMENT', updated_at = ? WHERE id = ?",
                     (now_ts, payment["id"]),
                 )
-                return str(meta.get("cancel_url", "/canceled")).replace("{tid}", tid)
+                return validate_redirect_url(
+                    str(meta.get("cancel_url", "/canceled")).replace("{tid}", tid),
+                    field_name="cancel_url",
+                )
 
             if action == "fail":
                 conn.execute(
                     "UPDATE payments SET status = 'FAIL_PAYMENT', updated_at = ? WHERE id = ?",
                     (now_ts, payment["id"]),
                 )
-                return str(meta.get("fail_url", "/failed")).replace("{tid}", tid)
+                return validate_redirect_url(
+                    str(meta.get("fail_url", "/failed")).replace("{tid}", tid),
+                    field_name="fail_url",
+                )
 
             raise DomainError(
                 code="INVALID_ACTION",

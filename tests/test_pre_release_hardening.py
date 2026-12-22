@@ -254,3 +254,47 @@ async def test_duplicate_payment_returns_409_instead_of_500() -> None:
         r2 = await ac.post("/payments/v2/reserve", headers=naver_headers, json=nv_payload)
         assert r2.status_code == 409
         assert r2.json()["code"] == "DUPLICATED_PAYMENT"
+
+
+@pytest.mark.asyncio
+async def test_cors_outermost_headers_on_chaos_and_options_does_not_consume_fault() -> None:
+    cfg = SandboxConfig(cors_origins=["http://localhost:3000"])
+    app = create_app(cfg)
+    toss_token = base64.b64encode(b"test_sk_localkpay:").decode("ascii")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost:8787"
+    ) as ac:
+        r_fault = await ac.post(
+            "/_sandbox/faults",
+            json={
+                "path": "/v1/payments/confirm",
+                "mode": "http_error",
+                "status_code": 503,
+                "times": 1,
+            },
+        )
+        assert r_fault.status_code == 200
+
+        preflight = await ac.options(
+            "/v1/payments/confirm",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Authorization,Content-Type",
+            },
+        )
+        assert preflight.status_code == 200
+        assert preflight.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+        faults_after_options = (await ac.get("/_sandbox/faults")).json()
+        assert len(faults_after_options) == 1
+        assert faults_after_options[0]["hit_count"] == 0
+
+        post_resp = await ac.post(
+            "/v1/payments/confirm",
+            headers={"Authorization": f"Basic {toss_token}", "Origin": "http://localhost:3000"},
+            json={"paymentKey": "pk_cors_1", "orderId": "ord_cors_1", "amount": 5000},
+        )
+        assert post_resp.status_code == 503
+        assert post_resp.headers.get("X-Localkpay-Fault") == "http_error"
+        assert post_resp.headers.get("access-control-allow-origin") == "http://localhost:3000"

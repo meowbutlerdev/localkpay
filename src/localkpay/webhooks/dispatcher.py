@@ -49,7 +49,7 @@ class WebhookDispatcher:
     ) -> dict[str, Any]:
         """Apply side-effect state transition on payment when triggering deposit/payment events."""
         event_lower = event.lower()
-        now_ts = now_kst_iso() if provider == "toss" else now_utc_iso()
+        now_ts = now_kst_iso() if provider in {"toss", "nicepay"} else now_utc_iso()
         new_status: str | None = None
 
         if provider == "toss":
@@ -68,6 +68,15 @@ class WebhookDispatcher:
                 new_status = "PAID"
             elif event_lower == "payment.failed" and payment["status"] == "READY":
                 new_status = "FAILED"
+        elif provider == "nicepay":
+            if event_lower in {"payment.paid", "deposit.done", "payment.done"} and (
+                str(payment["status"]).lower() == "ready"
+            ):
+                new_status = "paid"
+            elif event_lower in {"payment.canceled", "deposit.canceled"} and (
+                str(payment["status"]).lower() == "ready"
+            ):
+                new_status = "cancelled"
 
         if new_status is None:
             return payment
@@ -78,7 +87,7 @@ class WebhookDispatcher:
                 meta["virtualAccount"]["settlementStatus"] = "COMPLETED"
             approved_at = (
                 now_ts
-                if new_status in {"DONE", "PAID"} and not payment.get("approved_at")
+                if new_status in {"DONE", "PAID", "paid"} and not payment.get("approved_at")
                 else payment.get("approved_at")
             )
             conn.execute(

@@ -23,6 +23,6 @@ uv run localkpay serve      # 로컬 샌드박스 서버 실행 (기본 8787, --
 
 1. **금액 정합성**: 모든 결제는 `supplied_amount + vat + tax_free_amount == total_amount`를 유지한다. 누적 부분취소는 `total_amount`를 초과할 수 없으며, `balance_amount == 0`이면 전액 취소 상태로 자동 전이된다.
 2. **상태 머신 엄격성**: 미승인 결제 취소 불가, 기승인/만료 결제 재승인 불가, 카카오페이 `pg_token`·네이버페이 `paymentId`는 1회 승인 후 즉시 무효화.
-3. **멱등성**: `POST` + `Idempotency-Key`는 `(provider, normalized_endpoint, key)` 기준으로 동일 본문 재응답, 다른 본문 `409 Conflict`를 반환한다. `5xx` 및 `commit_then_fail` 응답은 캐시하지 않는다.
+3. **멱등성**: `POST` + `Idempotency-Key`는 `(provider, normalized_endpoint, key)` 기준으로 동일 본문 재응답, 다른 본문 `409 Conflict`를 반환한다. `401`/`403`/`422`, `5xx`, 및 `commit_then_fail` 응답은 캐시하지 않는다.
 4. **서명 무결성**: 웹훅 서명 테스트 및 검증 엔드포인트에서 서명 함수를 모킹하지 말 것. 실제 HMAC-SHA256 바이트 연산과 독립 검증으로 증명한다.
 5. **No Anti-Cheat**: 실패한 테스트에 `skip`을 달거나 어서션을 완화하지 말고 원인을 수정한다.
