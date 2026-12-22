@@ -7,7 +7,7 @@ from typing import Any
 
 from localkpay.core.db import Database, dumps_json, loads_json, now_kst_iso
 from localkpay.core.errors import DomainError
-from localkpay.core.models import compute_amounts, evaluate_cancel
+from localkpay.core.models import compute_amounts, evaluate_cancel, validate_redirect_url
 from localkpay.core.repository import (
     fetch_cancels_for_payment,
     insert_cancel,
@@ -36,6 +36,7 @@ class NaverPayService:
         base_url: str,
         chain_id: str | None = None,
     ) -> dict[str, Any]:
+        return_url = validate_redirect_url(req.returnUrl, field_name="returnUrl")
         if req.totalPayAmount <= 0:
             raise DomainError(
                 code="InvalidAmount",
@@ -65,7 +66,7 @@ class NaverPayService:
 
         metadata: dict[str, Any] = {
             "reserve_id": reserve_id,
-            "return_url": req.returnUrl,
+            "return_url": return_url,
             "product_count": req.productCount,
             "original_tax_free": breakdown.tax_free_amount,
             "original_tax_scope": tax_scope,
@@ -129,8 +130,20 @@ class NaverPayService:
                     status_code=404,
                 )
             payment = dict(row)
+            if payment["status"] != "READY":
+                raise DomainError(
+                    code="InvalidPaymentStatus",
+                    message=(
+                        "결제 대기(READY) 상태에서만 결제창 액션을 처리할 수 있습니다 "
+                        f"(현재 상태: {payment['status']})."
+                    ),
+                    status_code=400,
+                )
             meta = loads_json(payment.get("metadata_json"))
-            return_url = str(meta.get("return_url", "/"))
+            return_url = validate_redirect_url(
+                str(meta.get("return_url", "/")),
+                field_name="returnUrl",
+            )
             now_ts = now_kst_iso()
 
             if action == "approve":

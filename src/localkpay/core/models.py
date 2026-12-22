@@ -4,12 +4,42 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
 from localkpay.core.errors import DomainError
 
 ProviderName = Literal["toss", "portone", "nicepay", "kakaopay", "naverpay"]
+
+
+def validate_redirect_url(url: str, *, field_name: str = "url") -> str:
+    """Validate that a mock checkout redirect URL uses http(s) or a safe relative path."""
+    cleaned = url.strip()
+    if not cleaned:
+        raise DomainError(
+            code="INVALID_REDIRECT_URL",
+            message=f"{field_name} 값이 비어 있습니다.",
+            status_code=400,
+        )
+    parts = urlsplit(cleaned)
+    if parts.scheme in {"http", "https"} and parts.netloc:
+        return cleaned
+    if (
+        not parts.scheme
+        and not parts.netloc
+        and cleaned.startswith("/")
+        and not cleaned.startswith("//")
+    ):
+        return cleaned
+    raise DomainError(
+        code="INVALID_REDIRECT_URL",
+        message=(
+            f"허용되지 않는 {field_name} 형식입니다. "
+            "http://, https:// URL 또는 '/'로 시작하는 상대 경로만 사용할 수 있습니다."
+        ),
+        status_code=400,
+    )
 
 
 @dataclass(frozen=True)

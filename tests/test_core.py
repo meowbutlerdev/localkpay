@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+
 import httpx
 import pytest
 
@@ -218,3 +220,87 @@ async def test_dashboard_echo_webhook_and_clean_openapi(client: httpx.AsyncClien
     )
     state_order = [p["order_id"] for p in (await client.get("/_sandbox/state")).json()["payments"]]
     assert state_order == ["ord-1", "po-ord-2", "ord-3"]
+
+
+async def test_idempotency_does_not_cache_401_or_422(client: httpx.AsyncClient) -> None:
+    wrong_tok = base64.b64encode(b"wrong_key:").decode("ascii")
+    ok_tok = base64.b64encode(b"test_sk_localkpay:").decode("ascii")
+    payload = {"paymentKey": "pk_auth_retry_1", "orderId": "ord_auth_retry_1", "amount": 7000}
+
+    r_unauth = await client.post(
+        "/v1/payments/confirm",
+        headers={"Authorization": f"Basic {wrong_tok}", "Idempotency-Key": "idem-auth-1"},
+        json=payload,
+    )
+    assert r_unauth.status_code == 401
+
+    r_ok = await client.post(
+        "/v1/payments/confirm",
+        headers={"Authorization": f"Basic {ok_tok}", "Idempotency-Key": "idem-auth-1"},
+        json=payload,
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.headers.get("X-Idempotency-Replayed") is None
+    assert r_ok.json()["status"] == "DONE"
+
+    r_422 = await client.post(
+        "/v1/payments/confirm",
+        headers={"Authorization": f"Basic {ok_tok}", "Idempotency-Key": "idem-422-1"},
+        json={"paymentKey": "pk_only"},
+    )
+    assert r_422.status_code == 422
+
+    r_ok2 = await client.post(
+        "/v1/payments/confirm",
+        headers={"Authorization": f"Basic {ok_tok}", "Idempotency-Key": "idem-422-1"},
+        json={"paymentKey": "pk_422_fixed", "orderId": "ord_422_fixed", "amount": 3000},
+    )
+    assert r_ok2.status_code == 200
+    assert r_ok2.json()["status"] == "DONE"
+
+
+async def test_seed_kakaopay_status_mapping_and_canceled_balance_invariant(
+    client: httpx.AsyncClient,
+) -> None:
+    kakao_headers = {"Authorization": "SECRET_KEY test_kakaopay_secret_localkpay"}
+
+    s_kp = await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "kakaopay",
+            "amount": 10000,
+            "order_id": "kp_done_1",
+            "status": "DONE",
+        },
+    )
+    assert s_kp.status_code == 200
+    assert s_kp.json()["status"] == "SUCCESS_PAYMENT"
+    tid = s_kp.json()["payment_key"]
+
+    c_kp = await client.post(
+        "/online/v1/payment/cancel",
+        headers=kakao_headers,
+        json={"cid": "TC0ONETIME", "tid": tid, "cancel_amount": 4000},
+    )
+    assert c_kp.status_code == 200
+    assert c_kp.json()["status"] == "PART_CANCEL_PAYMENT"
+
+    s_canceled = await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "toss",
+            "amount": 15000,
+            "order_id": "toss_can_1",
+            "status": "CANCELED",
+        },
+    )
+    assert s_canceled.status_code == 200
+    assert s_canceled.json()["balance_amount"] == 0
+
+    state = (await client.get("/_sandbox/state", params={"provider": "toss"})).json()
+    p = state["payments"][0]
+    assert p["balance_amount"] == 0
+    assert p["canceled_amount"] == 15000
+    assert p["supplied_amount"] == 0
+    assert p["vat"] == 0
+    assert p["tax_free_amount"] == 0

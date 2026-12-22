@@ -181,3 +181,35 @@ async def test_nicepay_seed_commit_then_fail_and_auto_webhook(
             raw_body=msg.raw_body, secret_key=cfg.nicepay_secret_key
         )
         assert vr.valid
+
+
+async def test_nicepay_webhook_trigger_updates_db_status_from_ready_to_paid(
+    client: httpx.AsyncClient,
+) -> None:
+    s = await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "nicepay",
+            "amount": 12000,
+            "order_id": "np_wh_ord_1",
+            "payment_key": "NPTD_WH_STATE_1",
+            "status": "READY",
+        },
+    )
+    assert s.status_code == 200
+    assert s.json()["status"] == "ready"
+
+    await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "nicepay",
+            "event": "payment.paid",
+            "id": "NPTD_WH_STATE_1",
+            "url": "http://localhost:3000/hook",
+        },
+    )
+
+    q = await client.get("/nicepay/v1/payments/NPTD_WH_STATE_1", headers=_nicepay_auth())
+    assert q.status_code == 200
+    assert q.json()["status"] == "paid"
+    assert q.json()["paidAt"] is not None

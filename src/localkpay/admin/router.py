@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -186,8 +187,19 @@ def seed_payment(payload: SeedRequest, request: Request) -> dict[str, Any]:
         pg_token = payment_key if status == "READY" else None
     else:
         payment_key = payload.payment_key or f"T{uuid.uuid4().hex[:19].upper()}"
-        status = payload.status.upper()
-        approved_at = now_kst_iso() if status in {"SUCCESS_PAYMENT", "DONE", "PAID"} else None
+        kakao_status_map = {
+            "DONE": "SUCCESS_PAYMENT",
+            "PAID": "SUCCESS_PAYMENT",
+            "CANCELED": "CANCEL_PAYMENT",
+            "CANCELLED": "CANCEL_PAYMENT",
+            "PARTIAL_CANCELED": "PART_CANCEL_PAYMENT",
+        }
+        status = kakao_status_map.get(payload.status.upper(), payload.status.upper())
+        approved_at = (
+            now_kst_iso()
+            if status in {"SUCCESS_PAYMENT", "PART_CANCEL_PAYMENT", "CANCEL_PAYMENT"}
+            else None
+        )
         cid = payload.cid or "TC0ONETIME"
         pg_token = f"pgtok_{uuid.uuid4().hex[:16]}" if payload.with_pg_token else None
 
@@ -207,6 +219,9 @@ def seed_payment(payload: SeedRequest, request: Request) -> dict[str, Any]:
             "settlementStatus": "INCOMPLETED",
             "secret": secret,
         }
+
+    is_full_canceled_seed = status in {"CANCELED", "CANCELLED", "cancelled", "CANCEL_PAYMENT"}
+    effective_balance = 0 if is_full_canceled_seed else breakdown.balance_amount
 
     with db.transaction() as conn:
         insert_payment(
@@ -228,6 +243,16 @@ def seed_payment(payload: SeedRequest, request: Request) -> dict[str, Any]:
             updated_at=now_ts,
             approved_at=approved_at,
         )
+        if is_full_canceled_seed:
+            conn.execute(
+                """
+                UPDATE payments
+                SET balance_amount = 0, canceled_amount = ?, supplied_amount = 0,
+                    vat = 0, tax_free_amount = 0
+                WHERE id = ?
+                """,
+                (breakdown.total_amount, internal_id),
+            )
 
     return {
         "ok": True,
@@ -237,7 +262,7 @@ def seed_payment(payload: SeedRequest, request: Request) -> dict[str, Any]:
         "order_id": order_id,
         "status": status,
         "total_amount": breakdown.total_amount,
-        "balance_amount": breakdown.balance_amount,
+        "balance_amount": effective_balance,
         "secret": secret,
         "pg_token": pg_token,
         "cid": cid,
@@ -289,12 +314,23 @@ def list_webhook_deliveries(
         item["success"] = bool(item.get("success", 0))
         raw_body = str(item.get("request_body") or "")
         prov = str(item.get("provider") or "")
+        delivery_epoch: float | None = None
+        created_raw = item.get("created_at")
+        if isinstance(created_raw, str) and created_raw:
+            try:
+                dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=UTC)
+                delivery_epoch = dt.timestamp()
+            except ValueError:
+                delivery_epoch = None
         if prov == "toss":
             vr = verify_toss_webhook(
                 raw_body=raw_body,
                 headers=headers,
                 secret=config.webhook_secret,
                 max_age_sec=300,
+                now_epoch=delivery_epoch,
             )
         elif prov == "nicepay":
             vr = verify_nicepay_webhook(
@@ -307,6 +343,7 @@ def list_webhook_deliveries(
                 headers=headers,
                 secret=config.webhook_secret,
                 max_age_sec=300,
+                now_epoch=delivery_epoch,
             )
         item["signature_verification"] = {
             "valid": vr.valid,
