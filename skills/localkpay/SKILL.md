@@ -1,59 +1,64 @@
 ---
 name: localkpay
-description: Use localkpay to deterministically test Toss Payments v2, PortOne V2, NicePayments v1, KakaoPay, and NaverPay payment lifecycles, partial cancels, net-cancel timeouts, and HMAC/SHA-256 webhook edge cases locally without real PG accounts.
+description: >
+  Integration and usage cheatsheet for localkpay (v1.0+).
+  Use when installing, starting, seeding, or running `localkpay` commands against the local Korean PG sandbox (Toss Payments v2, PortOne V2, NicePayments v1, KakaoPay v1, NaverPay),
+  or debugging payment lifecycles, 504 net-cancel (`commit_then_fail`), idempotency `409 Conflict`, or HMAC-SHA256 webhook verification issues.
+  Do not use for modifying localkpay's own FastAPI/SQLite source code or real production PG integrations.
 ---
 
-# localkpay Agent Skill
+# localkpay Cheatsheet (v1.0+)
 
-`localkpay` is a stateful local PG & webhook mock sandbox (`http://localhost:8787`). Point your app's PG `BASE_URL` to `http://localhost:8787` (or `/toss`, `/portone`, `/nicepay`, `/kakaopay`, `/naverpay`) and run tests deterministically.
+## Install & Prerequisites
+- **Runtime:** Python 3.12+ (or Docker via `ghcr.io/meowbutlerdev/localkpay:latest`).
+- **Install:** `pip install localkpay` (or zero-install via `uvx localkpay serve`).
+- **Required Env / Config:** Point your app's PG `BASE_URL` to `http://localhost:8787` (NicePay uses `/nicepay`; optional aliases: `/toss`, `/portone`, `/kakaopay`, `/naverpay`). Server env vars: `LOCALKPAY_PORT` (`8787`), `LOCALKPAY_DB_PATH` (`memory`), `LOCALKPAY_WEBHOOK_URL`, `LOCALKPAY_AUTO_WEBHOOK`, `LOCALKPAY_CORS_ORIGINS`.
 
-## 1. Start & Reset Sandbox
+## Quick Start (Golden Path)
+Use this minimal canonical pattern as the default starting point:
 
 ```bash
-# Start with auto-webhook enabled on confirm/cancel
-uv run localkpay serve --port 8787 --webhook-url http://localhost:3000/webhooks --auto-webhook &
+# Start local sandbox with auto-webhook dispatch
+localkpay serve --port 8787 --webhook-url http://localhost:3000/webhooks --auto-webhook &
 
-# Reset state before each test scenario
-uv run localkpay reset --json
+# Reset state and seed a payment before a test case
+localkpay reset --json
+localkpay seed --provider toss --amount 10000 --order-id ord-1 --status READY --json
 ```
 
-Default auth credentials:
-- Toss v2: `Authorization: Basic base64("test_sk_localkpay:")`
-- PortOne V2: `Authorization: PortOne test_portone_secret_localkpay`
-- NicePayments v1: `Authorization: Basic base64("S2_test_nicepay_client:test_nicepay_secret_localkpay")` (base URL `/nicepay`)
-- KakaoPay v1: `Authorization: SECRET_KEY test_kakaopay_secret_localkpay` (never `KakaoAK`)
-- NaverPay: `X-Naver-Client-Id: test_npay_client_id`, `X-Naver-Client-Secret: test_npay_client_secret`
-- Webhook secret: `whsec_dGVzdF93ZWJob29rX3NlY3JldF9sb2NhbGtwYXk=`
+## Core API / Command Reference
+Focus on the 80% most-used entry points:
 
-## 2. Core Test Flows
+| Symbol / Command | Purpose | Key Options / Notes |
+| :--- | :--- | :--- |
+| `localkpay serve` | Starts FastAPI PG & webhook sandbox server | `--port 8787`, `--db ./sandbox.db`, `--webhook-url <URL>`, `--auto-webhook`, `--cors-origins <URLS>` |
+| `localkpay seed` | Pre-seeds a payment record | `--provider <toss\|portone\|nicepay\|kakaopay\|naverpay>`, `--amount`, `--order-id`, `--status`, `--json` |
+| `localkpay reset` | Clears payments, faults, and webhook deliveries | `--json`; run before each isolated test scenario |
+| `localkpay fault add` | Injects deterministic network/PG faults | `--path "/v1/payments/confirm"`, `--mode <delay\|http_error\|timeout\|commit_then_fail>`, `--status 504`, `--times 1`, `--json` |
+| `localkpay trigger` | Dispatches signed or chaos webhooks | `--provider <toss\|portone\|nicepay>`, `--event`, `--id`, `--repeat`, `--out-of-order`, `--corrupt-signature`, `--stale-timestamp`, `--json` |
+| `localkpay inspect` | Queries payments or webhook delivery logs | `--provider <name>`, `--deliveries`, `--json` |
+| `localkpay verify-webhook` | Verifies raw-byte HMAC/SHA-256 webhook signatures | `--provider`, `--secret <SECRET>`, `--headers '<JSON>'`, `--body '<RAW>'`, `--json` |
 
-### Seed & Partial/Full Cancel
+## Common Recipes
+- **Default Auth Credentials:**
+  - Toss v2: `Authorization: Basic base64("test_sk_localkpay:")`
+  - PortOne V2: `Authorization: PortOne test_portone_secret_localkpay`
+  - NicePayments v1 (`/nicepay`): `Authorization: Basic base64("S2_test_nicepay_client:test_nicepay_secret_localkpay")`
+  - KakaoPay v1: `Authorization: SECRET_KEY test_kakaopay_secret_localkpay`
+  - NaverPay: `X-Naver-Client-Id: test_npay_client_id`, `X-Naver-Client-Secret: test_npay_client_secret`
+  - Webhook HMAC secret: `whsec_dGVzdF93ZWJob29rX3NlY3JldF9sb2NhbGtwYXk=`
+- **504 Net-Cancel (망취소) Simulation:** Run `localkpay fault add --path "/v1/payments/confirm" --mode commit_then_fail --status 504 --times 1 --json`, confirm your app queries `GET /v1/payments/{key}` and calls `/cancel`, then check `localkpay inspect --provider toss --json`.
+- **Error Handling & Exit Codes:** Always pass `--json` in scripts/CI and inspect exit codes: `0` (ok), `2` (usage/request error), `3` (sandbox unreachable), `4` (invalid webhook signature or stale timestamp).
+
+## Pitfalls & Anti-Patterns (Read Before Writing Code)
+- **Do NOT** re-serialize webhook JSON before HMAC verification — **Use** the exact raw UTF-8 request bytes when verifying signatures.
+- **Do NOT** send `Authorization: KakaoAK ...` for KakaoPay v1 — **Use** `Authorization: SECRET_KEY test_kakaopay_secret_localkpay`.
+- **Do NOT** reuse a KakaoPay `pg_token` or NaverPay `paymentId` after approval (returns `400`), or reuse an `Idempotency-Key` with a different payload (returns `409 Conflict`) — **Use** a fresh token/key per distinct request.
+- **Gotcha:** NicePayments v1 is mounted only under `/nicepay/v1/...` (not root `/v1/...`) to avoid colliding with Toss v2, and the default DB is in-memory (`:memory:`) so state resets on server restart unless `--db` is set.
+
+## Verify Integration
+Run this to confirm installation and configuration work:
+
 ```bash
-uv run localkpay seed --provider toss --amount 10000 --order-id ord-1 --status READY --json
-uv run localkpay seed --provider naverpay --amount 12000 --order-id np-1 --status ADMISSION --json
-uv run localkpay inspect --provider toss --json
+localkpay --version && curl -sf http://localhost:8787/health
 ```
-
-### Net-Cancel (망취소) via `commit_then_fail`
-```bash
-uv run localkpay fault add --path "/v1/payments/confirm" --mode commit_then_fail --status 504 --times 1 --json
-# Verify your app queries GET /v1/payments/{key} and calls /cancel
-uv run localkpay inspect --provider toss --json
-```
-
-### Webhook Chaos & Verification
-```bash
-uv run localkpay trigger --provider toss --event deposit.done --id ord-1 --repeat 3 --json
-uv run localkpay trigger --provider portone --event payment.paid --id pay-1 --out-of-order --json
-uv run localkpay trigger --provider toss --event payment.paid --id ord-1 --corrupt-signature --json
-uv run localkpay trigger --provider portone --event payment.paid --id pay-1 --stale-timestamp 600 --json
-uv run localkpay inspect --deliveries --json
-uv run localkpay verify-webhook --provider toss --secret <SECRET> --headers '<JSON>' --body '<RAW>' --json
-```
-
-## 3. Anti-Patterns to Avoid
-
-- Never re-serialize webhook JSON before HMAC verification; verify exact raw bytes.
-- Never reuse KakaoPay `pg_token` or NaverPay `paymentId` after approval (returns `400`).
-- Never reuse `Idempotency-Key` with a different payload (returns `409 Conflict`).
-- Always pass `--json` in scripts; check exit codes (`0`=ok, `2`=usage, `3`=unreachable, `4`=invalid signature).
