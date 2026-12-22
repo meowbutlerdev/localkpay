@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import base64
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import httpx
 
 from localkpay.config import SandboxConfig
-from localkpay.webhooks.signer import verify_portone_webhook, verify_toss_webhook
+from localkpay.core.db import dumps_json
+from localkpay.webhooks.signer import (
+    sign_toss_webhook,
+    verify_portone_webhook,
+    verify_toss_webhook,
+)
 
 if TYPE_CHECKING:
     from conftest import WebhookReceiverHandle
@@ -394,3 +400,46 @@ async def test_auto_webhook_toss_portone_and_commit_then_fail(
         assert len(webhook_receiver.received) == 1
         assert webhook_receiver.received[0].json_body is not None
         assert webhook_receiver.received[0].json_body["data"]["status"] == "DONE"
+
+
+async def test_historical_webhook_delivery_verified_against_created_at() -> None:
+    from localkpay.app import create_app
+
+    cfg = SandboxConfig()
+    app = create_app(cfg)
+    old_dt = (datetime.now(UTC) - timedelta(hours=2)).replace(microsecond=0)
+    old_iso = old_dt.isoformat().replace("+00:00", "Z")
+    stale_iso = (old_dt - timedelta(seconds=600)).isoformat().replace("+00:00", "Z")
+    body = dumps_json({"eventType": "PAYMENT_STATUS_CHANGED", "data": {"status": "DONE"}})
+
+    valid_headers = {
+        "tosspayments-webhook-transmission-time": old_iso,
+        "tosspayments-webhook-signature": sign_toss_webhook(body, old_iso, cfg.webhook_secret),
+    }
+    stale_headers = {
+        "tosspayments-webhook-transmission-time": stale_iso,
+        "tosspayments-webhook-signature": sign_toss_webhook(body, stale_iso, cfg.webhook_secret),
+    }
+
+    with app.state.db.transaction() as conn:
+        for wh_id, hdrs in [("whd_old_ok", valid_headers), ("whd_old_stale", stale_headers)]:
+            conn.execute(
+                """
+                INSERT INTO webhook_deliveries (
+                    id, provider, event_type, event_id, target_url,
+                    request_headers_json, request_body, response_status,
+                    response_body, duration_ms, attempt, success, error, created_at
+                ) VALUES (?, 'toss', 'PAYMENT_STATUS_CHANGED', ?, 'http://localhost:3000/wh',
+                    ?, ?, 200, 'ok', 10.0, 1, 1, NULL, ?)
+                """,
+                (wh_id, wh_id, dumps_json(hdrs), body, old_iso),
+            )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost:8787"
+    ) as ac:
+        deliveries = (await ac.get("/_sandbox/webhooks/deliveries")).json()
+        by_id = {d["id"]: d for d in deliveries}
+        assert by_id["whd_old_ok"]["signature_verification"]["valid"] is True
+        assert by_id["whd_old_stale"]["signature_verification"]["valid"] is False
+        assert "Stale" in by_id["whd_old_stale"]["signature_verification"]["reason"]

@@ -245,3 +245,40 @@ async def test_naverpay_seed_checkout_cancel_and_openapi_dedup(
     assert "/payments/v1/cancel" in paths
     assert "/payments/v2.2/list/history" in paths
     assert "/naverpay/payments/v2/reserve" not in paths
+
+
+async def test_naverpay_mock_checkout_blocks_invalid_redirect_and_non_ready_action(
+    client: httpx.AsyncClient,
+) -> None:
+    bad_np = await client.post(
+        "/payments/v2/reserve",
+        headers=_naver_headers(),
+        json={
+            "merchantPayKey": "np_xss_1",
+            "productName": "상품",
+            "totalPayAmount": 5000,
+            "returnUrl": "//localhost/cb",
+        },
+    )
+    assert bad_np.status_code == 400
+
+    rsv = await client.post(
+        "/payments/v2/reserve",
+        headers=_naver_headers(),
+        json={
+            "merchantPayKey": "np_guard_1",
+            "productName": "상품",
+            "totalPayAmount": 5000,
+            "returnUrl": "http://localhost:3000/return",
+        },
+    )
+    rsv_id = rsv.json()["body"]["reserveId"]
+    c_chk = await client.get(
+        f"/_mock/naverpay/checkout/{rsv_id}?action=cancel", follow_redirects=False
+    )
+    assert c_chk.status_code == 302
+
+    after_cancel = await client.get(
+        f"/_mock/naverpay/checkout/{rsv_id}?action=approve", follow_redirects=False
+    )
+    assert after_cancel.status_code == 400

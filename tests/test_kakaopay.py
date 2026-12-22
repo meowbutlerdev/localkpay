@@ -214,3 +214,62 @@ async def test_kakaopay_subscription_sid_flow(client: httpx.AsyncClient) -> None
     assert sub_r.status_code == 200
     assert sub_r.json()["sid"] == sid
     assert sub_r.json()["amount"]["total"] == 9900
+
+
+async def test_kakaopay_mock_checkout_blocks_invalid_redirect_and_non_ready_action(
+    client: httpx.AsyncClient,
+) -> None:
+    bad_kp = await client.post(
+        "/online/v1/payment/ready",
+        headers=_kakao_auth(),
+        json={
+            "cid": "TC0ONETIME",
+            "partner_order_id": "kp_xss_1",
+            "partner_user_id": "u1",
+            "item_name": "상품",
+            "quantity": 1,
+            "total_amount": 5000,
+            "approval_url": "javascript:alert(1)",
+            "cancel_url": "http://localhost:3000/cancel",
+            "fail_url": "http://localhost:3000/fail",
+        },
+    )
+    assert bad_kp.status_code == 400
+
+    ready = await client.post(
+        "/online/v1/payment/ready",
+        headers=_kakao_auth(),
+        json={
+            "cid": "TC0ONETIME",
+            "partner_order_id": "kp_guard_1",
+            "partner_user_id": "u1",
+            "item_name": "상품",
+            "quantity": 1,
+            "total_amount": 5000,
+            "approval_url": "http://localhost:3000/approve",
+            "cancel_url": "http://localhost:3000/cancel",
+            "fail_url": "http://localhost:3000/fail",
+        },
+    )
+    tid = ready.json()["tid"]
+    chk = await client.get(f"/_mock/kakaopay/checkout/{tid}?action=approve", follow_redirects=False)
+    assert chk.status_code == 302
+    pg_token = parse_qs(urlparse(chk.headers["location"]).query)["pg_token"][0]
+
+    ap = await client.post(
+        "/online/v1/payment/approve",
+        headers=_kakao_auth(),
+        json={
+            "cid": "TC0ONETIME",
+            "tid": tid,
+            "partner_order_id": "kp_guard_1",
+            "partner_user_id": "u1",
+            "pg_token": pg_token,
+        },
+    )
+    assert ap.status_code == 200
+
+    replay_chk = await client.get(
+        f"/_mock/kakaopay/checkout/{tid}?action=cancel", follow_redirects=False
+    )
+    assert replay_chk.status_code == 400
