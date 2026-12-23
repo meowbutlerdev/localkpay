@@ -13,7 +13,7 @@ Confirm that the Release Please PR (`chore(release): X.Y.Z`) cleanly synchronize
 
 ## Prerequisites
 - Read `.github/workflows/release-please.yml`, `release-please-config.json`, and `.release-please-manifest.json`.
-- Read `.github/workflows/ci.yml` to verify required status checks (`verify`, `docker-smoke`).
+- Read `.github/workflows/ci.yml` to verify the required `verify` gate status check (which aggregates `test-python` and `docker-smoke`).
 - Confirm all intended feature/fix PRs have been Squash-merged into `main` with Conventional Commit titles.
 
 ## Workflow

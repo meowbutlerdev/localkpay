@@ -1,0 +1,77 @@
+name: 버그 리포트
+description: 버그나 예상치 못한 동작을 제보합니다
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        버그를 제보해 주셔서 감사합니다!
+        중복 제보를 피하기 위해 먼저 기존 이슈를 검색해 주세요. 일반적인 사용법 질문은 [GitHub Discussions](https://github.com/meowbutlerdev/localkpay/discussions)를 이용해 주세요.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 설명
+      description: 어떤 문제가 발생했는지 간략히 요약해 주세요.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 버전
+      description: 사용 중인 localkpay 버전을 입력해 주세요. (`localkpay --version`)
+      placeholder: "예: v1.0.1 또는 커밋 SHA"
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 실행 환경
+      description: OS, Python 버전 또는 Docker 이미지 태그, 관련 설정을 입력해 주세요.
+      placeholder: |
+        - OS: macOS 15.x / Ubuntu 24.04
+        - 런타임: Python 3.12 / 3.13 또는 Docker ghcr.io/meowbutlerdev/localkpay:latest
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 절차
+      description: 문제를 재현할 수 있는 최소한의 명확한 단계를 적어 주세요.
+      placeholder: |
+        1. `localkpay serve ...` 실행
+        2. 요청 전송 또는 CLI 명령어 `...` 실행
+        3. 오류 확인
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 기대 동작
+      description: 정상적으로 기대했던 결과를 적어 주세요.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 실제 동작 / 로그
+      description: 실제로 발생한 결과와 오류 메시지, 스택 트레이스, 스크린샷 등을 붙여넣어 주세요.
+      render: shell
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 체크리스트
+      options:
+        - label: 기존 이슈를 검색해 중복 제보가 아님을 확인했습니다.
+          required: true
+        - label: 보안 취약점이 아님을 확인했습니다 (비공개 제보 — https://github.com/meowbutlerdev/localkpay/security/advisories/new).
+          required: true

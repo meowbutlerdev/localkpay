@@ -12,7 +12,7 @@
 
 보안 취약점을 발견하신 경우, **공개 GitHub Issue, Pull Request 또는 공개 포럼에 게시하지 마시고** 아래 비공개 채널을 통해 제보해 주세요.
 
-- **권장:** [localkpay GitHub 저장소](https://github.com/meowbutlerdev/localkpay) 상단의 **Security → Advisories → Report a vulnerability**를 통한 비공개 제보
+- **권장:** [GitHub Security Advisories](https://github.com/meowbutlerdev/localkpay/security/advisories/new)를 통한 비공개 제보
 - **이메일:** `meowbutlerdev@gmail.com` (제목에 `[SECURITY]` 포함)
 
 ### 제보 시 포함해 주실 내용
@@ -30,7 +30,7 @@
 
 취약점 제보가 접수되면 다음 절차와 일정에 따라 처리합니다.
 
-1. **접수 확인:** 제보 접수 후 영업일 기준 **3일 이내**에 확인 회신을 드립니다.
+1. **접수 확인:** 제보 접수 후 **48시간(영업일 기준 2일) 이내**에 확인 회신을 드립니다.
 2. **분류 및 평가:** **7일 이내**에 재현 여부를 확인하고 심각도를 평가한 뒤 후속 조치 계획을 공유합니다.
 3. **수정 및 배포:** 취약점이 확인되면 패치를 개발하고 보안 업데이트를 배포합니다.
 4. **조율된 공개 (Coordinated Disclosure):** 사용자가 안전하게 업그레이드할 수 있는 충분한 시간을 확보하기 위해, 일반적으로 **90일** 기준의 조율된 공개 일정을 따릅니다.
@@ -41,7 +41,7 @@
 `localkpay`는 **로컬 개발 환경 및 CI 자동화 테스트 전용** 한국 PG·웹훅 모의 샌드박스입니다.
 
 ### 지원 범위 내 (In Scope)
-- 이 저장소의 소스 코드 및 공식 배포 패키지(PyPI `localkpay`, GHCR Docker 이미지 `ghcr.io/meowbutlerdev/localkpay`)
+- [meowbutlerdev/localkpay](https://github.com/meowbutlerdev/localkpay) 저장소의 소스 코드 및 공식 배포 패키지(PyPI `localkpay`, GHCR Docker 이미지 `ghcr.io/meowbutlerdev/localkpay`)
 - 기본 로컬 실행 환경에서의 의도치 않은 원격 코드 실행(RCE), 대시보드 및 Mock 결제창의 XSS·인젝션·오픈 리다이렉트, 웹훅 서명 검증 로직 결함, 패키징 및 배포 파이프라인 문제
 
 ### 지원 범위 외 (Out of Scope)

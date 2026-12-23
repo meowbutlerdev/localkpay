@@ -21,8 +21,9 @@ Run these commands to verify changes before finishing any task:
 - **Router Mount Order (`src/localkpay/app.py`):** Providers mount at both root and `/<provider>` (NicePay uses `/nicepay/v1/...` to avoid colliding with Toss `/v1/...`). Always mount NaverPay before PortOne so static `/payments/v1/cancel` resolves to NaverPay. Register `CORSMiddleware` after `sandbox_middleware` so CORS runs outermost.
 - **Payment & Idempotency Invariants:** Maintain `supplied_amount + vat + tax_free_amount == total_amount`; cumulative partial cancels cannot exceed `total_amount` and auto-transition to full cancel at `balance_amount == 0`. Reject canceling unapproved payments or re-approving approved/expired ones; invalidate KakaoPay `pg_token` and NaverPay `paymentId` after single use. `POST` + `Idempotency-Key` replays identical payloads and returns `409 Conflict` on mismatch; never cache `401`/`403`/`422`, `5xx`, or `commit_then_fail` responses.
 - **Webhook Integrity & CLI Contract:** Never mock HMAC/SHA-256 signing in webhook tests or verification endpoints; verify exact raw bytes. All CLI commands must support `--json` and exit codes `0` (ok), `2` (usage), `3` (unreachable), `4` (invalid signature).
-- **Branching & Releases:** `main` is the single long-lived branch (both latest development and release branch) and is protected. Always cut a short-lived branch from `main` (e.g., `feat/...`, `fix/...`) and merge via Pull Request.
-- **Commits & Versioning:** Follow Conventional Commits (`feat:`, `fix:`, `perf:`, `deprecated:`, `removed:`, `security:`, etc.). Versions (`pyproject.toml`, `uv.lock`) and `CHANGELOG.md` are automated by Release Please on `main`. Update `README.md` and `examples/` when APIs, CLI flags, or providers change.
+- **Branching & Releases:** `main` is the single long-lived branch (both latest development and release branch) and is protected. Always cut a short-lived branch from `main` (e.g., `feat/...`, `fix/...`) and merge via Pull Request after all required CI checks (`verify`) pass.
+- **Commits & Versioning:** Follow Conventional Commits (`feat:`, `fix:`, `perf:`, `deprecated:`, `removed:`, `security:`, etc.). Versions (`pyproject.toml`, `uv.lock`) and `CHANGELOG.md` are automated by Release Please (`.github/workflows/release-please.yml`) on `main`. Update `README.md` and `examples/` when APIs, CLI flags, or providers change.
+- **Docs Links:** Always use absolute GitHub URLs (`https://github.com/meowbutlerdev/localkpay/...`) in public markdown docs so links do not break on PyPI or external registries.
 
 ## Boundaries
 - **Always:**
@@ -50,4 +51,4 @@ Load internal development skills under `.agents/skills/` only when performing th
 
 Additional references:
 - Public user integration cheatsheet (for external consumers, not repo development): `skills/localkpay/SKILL.md`
-- See `CONTRIBUTING.md` for contributor rules and `SECURITY.md` for security handling.
+- See [CONTRIBUTING.md](https://github.com/meowbutlerdev/localkpay/blob/main/CONTRIBUTING.md) and [SECURITY.md](https://github.com/meowbutlerdev/localkpay/blob/main/SECURITY.md).

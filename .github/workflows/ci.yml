@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  test-python:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -88,3 +88,20 @@ jobs:
           assert resp.status == 200 and "localkpay" in body, f"Unexpected status: {resp.status}"
           PY
           docker rm -f localkpay-ci
+
+  verify:
+    if: always()
+    needs:
+      - test-python
+      - docker-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check all required jobs
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "Upstream job results: $RESULTS"
+          if echo "$RESULTS" | grep -qE '"(failure|cancelled)"'; then
+            echo "One or more required jobs failed or were cancelled."
+            exit 1
+          fi

@@ -2,35 +2,61 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended",
-    "schedule:weekly",
     ":semanticCommits",
     ":dependencyDashboard"
   ],
   "timezone": "Asia/Seoul",
-  "labels": ["dependencies"],
+  "schedule": [
+    "before 6am on Monday"
+  ],
+  "labels": [
+    "dependencies"
+  ],
   "prConcurrentLimit": 3,
   "prHourlyLimit": 2,
   "minimumReleaseAge": "3 days",
   "lockFileMaintenance": {
     "enabled": true,
-    "schedule": ["before 6am on monday"]
+    "schedule": [
+      "before 6am on monday"
+    ]
   },
   "packageRules": [
     {
-      "description": "Group Python dev dependencies into a single PR",
-      "matchManagers": ["pep621"],
-      "matchDepTypes": ["dependency-groups", "dev"],
-      "groupName": "python dev dependencies"
+      "description": "Group non-major GitHub Actions updates and automerge when CI passes",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "groupName": "GitHub Actions (non-major)",
+      "automerge": true
     },
     {
-      "description": "Group GitHub Actions minor and patch updates",
-      "matchManagers": ["github-actions"],
-      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
-      "groupName": "github actions"
+      "description": "Group Python dev dependencies into a single PR",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchDepTypes": [
+        "dependency-groups",
+        "dev"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "python dev dependencies (non-major)",
+      "automerge": true
     },
     {
       "description": "Group Docker base image updates",
-      "matchManagers": ["dockerfile"],
+      "matchManagers": [
+        "dockerfile"
+      ],
       "groupName": "docker base image"
     }
   ]

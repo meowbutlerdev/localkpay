@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 질문 및 일반 지원
+    url: https://github.com/meowbutlerdev/localkpay/discussions
+    about: 이슈를 여는 대신 사용법 질문이나 아이디어를 이곳에서 나눠 주세요.
+  - name: 보안 취약점 제보
+    url: https://github.com/meowbutlerdev/localkpay/security/advisories/new
+    about: 보안 취약점은 공개 이슈가 아닌 비공개 채널로 제보해 주세요.
