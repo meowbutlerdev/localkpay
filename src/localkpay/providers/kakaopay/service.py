@@ -116,6 +116,7 @@ class KakaoPayService:
                     status_code=400,
                 )
             meta = loads_json(payment.get("metadata_json"))
+            stored_tid = str(payment["payment_key"])
             now_ts = now_kst_iso()
 
             if action == "approve":
@@ -129,7 +130,7 @@ class KakaoPayService:
                     (pg_token, now_ts, payment["id"]),
                 )
                 approval_url = validate_redirect_url(
-                    str(meta.get("approval_url", "/approved")).replace("{tid}", tid),
+                    str(meta.get("approval_url", "/approved")).replace("{tid}", stored_tid),
                     field_name="approval_url",
                 )
                 return append_query_param(approval_url, "pg_token", pg_token)
@@ -140,7 +141,7 @@ class KakaoPayService:
                     (now_ts, payment["id"]),
                 )
                 return validate_redirect_url(
-                    str(meta.get("cancel_url", "/canceled")).replace("{tid}", tid),
+                    str(meta.get("cancel_url", "/canceled")).replace("{tid}", stored_tid),
                     field_name="cancel_url",
                 )
 
@@ -150,7 +151,7 @@ class KakaoPayService:
                     (now_ts, payment["id"]),
                 )
                 return validate_redirect_url(
-                    str(meta.get("fail_url", "/failed")).replace("{tid}", tid),
+                    str(meta.get("fail_url", "/failed")).replace("{tid}", stored_tid),
                     field_name="fail_url",
                 )
 
