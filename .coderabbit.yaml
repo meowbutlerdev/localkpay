@@ -1,0 +1,19 @@
+language: "ko-KR"
+reviews:
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+  path_instructions:
+    - path: "src/localkpay/**"
+      instructions: |
+        다음 프로젝트 핵심 불변량을 반드시 확인해줘:
+        1. 금액·상태 불변량: supplied_amount + vat + tax_free_amount == total_amount 유지, 누적 부분취소 <= total_amount, 잔액 0 도달 시 전액 취소 상태 자동 전이
+        2. 멱등성 보장: Idempotency-Key는 동일 본문 재응답, 다른 본문 409 Conflict 유지. 5xx·401/403/422 실패 응답 및 commit_then_fail은 캐시하지 않음
+        3. 웹훅 서명 무결성: HMAC-SHA256 / SHA-256 실제 바이트 연산 유지
+    - path: "tests/**"
+      instructions: |
+        웹훅 테스트에서 HMAC/SHA-256 서명 함수를 모킹하지 않고 실제 바이트 연산으로 검증하는지 확인해줘.
+chat:
+  auto_reply: true
