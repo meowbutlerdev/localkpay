@@ -21,6 +21,7 @@
       "before 6am on monday"
     ]
   },
+  "platformAutomerge": true,
   "packageRules": [
     {
       "description": "Group non-major GitHub Actions updates and automerge when CI passes",
