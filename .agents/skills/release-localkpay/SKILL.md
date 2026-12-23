@@ -1,40 +1,40 @@
 ---
 name: release-localkpay
 description: >
-  Prepares a SemVer release of localkpay with synchronized version strings, changelog updates, and distribution checks before tagging vX.Y.Z.
-  Use when bumping versions, updating CHANGELOG.md, or validating PyPI/GHCR release readiness on dev/main.
-  Do not use for feature development, bug fixes, or routine PRs against dev.
+  Verifies release readiness for a localkpay Release Please PR before merging to main for automated PyPI and GHCR publishing.
+  Use when inspecting a Release Please PR, verifying uv.lock and pyproject.toml version sync, or troubleshooting release-please.yml publishing failures.
+  Do not use for feature development, bug fixes, or manually editing version numbers or CHANGELOG.md.
 ---
 
-# Prepare a `localkpay` SemVer Release
+# Verify a `localkpay` Release Please Release
 
 ## Goal
-Ensure `pyproject.toml`, `src/localkpay/__init__.py`, `CHANGELOG.md`, and distribution artifacts (`uv build` + Docker smoke test) are synchronized and ready for a `vX.Y.Z` tag push.
+Confirm that the Release Please PR (`chore(release): X.Y.Z`) cleanly synchronizes `pyproject.toml`, `uv.lock`, `.release-please-manifest.json`, and `CHANGELOG.md`, passes all CI/container checks, and is ready to merge on `main` for automated PyPI (OIDC) and multi-arch GHCR publishing.
 
 ## Prerequisites
-- Read `.github/workflows/release.yml` and `.github/workflows/ci.yml` to verify exact release gates.
-- Read `pyproject.toml`, `src/localkpay/__init__.py`, and `CHANGELOG.md`.
-- Confirm all target PRs are merged into `dev` and approved for release to `main`.
+- Read `.github/workflows/release-please.yml`, `release-please-config.json`, and `.release-please-manifest.json`.
+- Read `.github/workflows/ci.yml` to verify required status checks (`verify`, `docker-smoke`).
+- Confirm all intended feature/fix PRs have been Squash-merged into `main` with Conventional Commit titles.
 
 ## Workflow
-1. **Sync version strings:** Update `project.version` in `pyproject.toml` and `__version__` in `src/localkpay/__init__.py` to the exact same SemVer string (`X.Y.Z`). `.github/workflows/release.yml` aborts publishing if `tag != v{pyproject_ver}` or `__version__ != pyproject_ver`.
-2. **Update `CHANGELOG.md`:** Move entries from `Unreleased` (if present) into `## [X.Y.Z] - YYYY-MM-DD` summarizing user-facing provider, CLI, webhook, and chaos changes.
-3. **Run full local verification:**
+1. **Inspect the Release Please PR diff:** Verify `pyproject.toml` (`project.version`), `uv.lock` (`localkpay` package version), `.release-please-manifest.json`, and `CHANGELOG.md` all reflect the expected SemVer version (`src/localkpay/__init__.py` reads `__version__` dynamically via `importlib.metadata`).
+2. **Run full local verification (if checking out the release branch):**
+   - `uv lock --check`
    - `uv sync --frozen`
    - `uv run ruff check .`
    - `uv run mypy src`
    - `uv run pytest -v`
    - `uv build`
-4. **Verify container build (if Docker is available):** Run `docker build -t localkpay:ci .` and verify `GET /health` returns `200` and `GET /` serves the dashboard.
-5. **Merge & tag (only after explicit user confirmation):** Merge `dev` into `main`, create annotated tag `vX.Y.Z`, and push to trigger `.github/workflows/release.yml` (PyPI OIDC + multi-arch GHCR).
+3. **Verify container build (if Docker is available):** Run `docker build -t localkpay:ci .` and verify `GET /health` returns `200` and `GET /` serves the dashboard.
+4. **Approve & merge Release PR (only after explicit user confirmation):** Merging the Release PR into `main` triggers `.github/workflows/release-please.yml` to create the `vX.Y.Z` tag and GitHub Release, then run `build` → `publish-pypi` (OIDC) and `publish-ghcr` (`linux/amd64`, `linux/arm64`).
 
 ## Constraints
+- Never manually edit version numbers (`pyproject.toml`, `uv.lock`, `.release-please-manifest.json`) or `CHANGELOG.md` outside of Release Please unless recovering from a broken release with explicit user approval.
 - Never commit `dist/` build outputs to Git.
-- Never push directly to `main` or push release tags without explicit user confirmation.
-- Never mismatch `pyproject.toml`, `src/localkpay/__init__.py`, and the `vX.Y.Z` tag.
+- Never push directly to `main` or merge a Release PR without explicit user confirmation.
 
 ## Verification Checklist
-- [ ] `pyproject.toml` `project.version` equals `localkpay.__version__`.
-- [ ] `CHANGELOG.md` includes the new version section and release date.
-- [ ] `uv run ruff check . && uv run mypy src && uv run pytest -v && uv build` all succeed.
+- [ ] `pyproject.toml`, `uv.lock`, and `.release-please-manifest.json` all contain the exact same target version.
+- [ ] `uv lock --check && uv run ruff check . && uv run mypy src && uv run pytest -v && uv build` all succeed.
+- [ ] All required CI checks on the Release PR are green.
 - [ ] Working tree is clean of untracked `dist/` or temporary files.

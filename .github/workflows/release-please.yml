@@ -1,19 +1,41 @@
-name: Release (PyPI & GHCR)
+name: Release (Release Please, PyPI & GHCR)
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Run Release Please
+        id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
   build:
+    needs: [release-please]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout release tag
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -23,7 +45,12 @@ jobs:
       - name: Set up Python 3.12
         run: uv python install 3.12
 
+      - name: Check lockfile consistency
+        run: uv lock --check
+
       - name: Sync & verify before publish
+        env:
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
           uv sync --frozen --python 3.12
           uv run python - <<'PY'
@@ -31,7 +58,7 @@ jobs:
           from pathlib import Path
           import localkpay
 
-          tag = os.environ.get("GITHUB_REF_NAME", "")
+          tag = os.environ.get("RELEASE_TAG", "")
           pyproject_ver = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
           expected_tag = f"v{pyproject_ver}"
           if tag != expected_tag or localkpay.__version__ != pyproject_ver:
@@ -55,7 +82,8 @@ jobs:
           path: dist/
 
   publish-pypi:
-    needs: [build]
+    needs: [release-please, build]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -72,14 +100,17 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
 
   publish-ghcr:
-    needs: [build]
+    needs: [release-please, build]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Checkout repository
+      - name: Checkout release tag
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -100,9 +131,9 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+            type=semver,pattern={{version}},value=${{ needs.release-please.outputs.tag_name }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.tag_name }}
+            type=raw,value=latest,enable=${{ !contains(needs.release-please.outputs.tag_name, '-') }}
 
       - name: Build and push multi-arch Docker image
         uses: docker/build-push-action@v6

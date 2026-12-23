@@ -68,20 +68,24 @@
 
 ### 사소하고 명백한 수정
 
-오타, 문법, 깨진 링크, 포매팅, 주석 정리 등 기능에 영향을 주지 않는 작은 수정은 별도 이슈를 열지 않고 바로 `dev` 대상 Pull Request를 보내셔도 됩니다.
+오타, 문법, 깨진 링크, 포매팅, 주석 정리 등 기능에 영향을 주지 않는 작은 수정은 별도 이슈를 열지 않고 바로 `main` 대상 Pull Request를 보내셔도 됩니다.
 
 ## Pull Request 절차
 
 ### 브랜치 전략
 
-- **`main`:** 릴리즈 전용 브랜치입니다. 직접 커밋하거나 `main` 대상으로 PR을 열지 마세요. (`dev` 병합 및 `v*` 태그로 배포합니다.)
-- **`dev`:** 개발 통합 브랜치입니다. 모든 작업 브랜치는 `dev`에서 분기해 `dev` 대상으로 PR을 생성합니다.
+이 저장소는 **단일 브랜치(`main`) 워크플로우**를 사용합니다:
+
+- **`main`:** 최신 개발 통합 브랜치이자 릴리즈 브랜치입니다. 항상 배포 가능한 상태를 유지합니다.
+- **`main` 보호 규칙:** 직접 푸시와 강제 푸시가 차단되어 있습니다. 메인테이너의 변경을 포함한 모든 작업은 `main`에서 분기한 짧은 수명의 작업 브랜치에서 진행하고 Pull Request로 병합합니다.
+- 작업 브랜치는 `feat/`, `fix/`, `docs/`, `refactor/`, `test/`, `chore/` 접두사를 사용합니다 (예: `feat/add-toss-billing`).
 
 ### 단계별 워크플로우
 
-1. **저장소 포크 및 클론** 후 `dev`에서 새 브랜치를 생성합니다:
+1. **저장소 포크 및 클론** 후 최신 `main`에서 작업 브랜치를 생성합니다:
    ```bash
-   git checkout dev
+   git checkout main
+   git pull origin main
    git checkout -b feat/short-description
    ```
 2. **개발 환경 구성 및 변경 작업**을 진행합니다:
@@ -94,30 +98,33 @@
    uv run mypy src
    uv run pytest -v
    ```
-4. **문서 업데이트:** 공개 API, CLI 옵션, 환경변수, 지원 PG 또는 설정이 바뀌었다면 `README.md`와 `examples/`를 함께 업데이트합니다.
-5. **Pull Request 생성:** 변경 내용과 이유를 명확히 요약하고 관련 이슈 링크(예: `Closes #123`)를 포함해 `dev` 브랜치 대상으로 PR을 제출합니다.
+4. **문서 업데이트:** 공개 API, CLI 옵션, 환경변수, 지원 PG 또는 설정이 바뀌었다면 `README.md`, `examples/`, `skills/localkpay/SKILL.md`를 함께 업데이트합니다. 패키지 버전 번호와 `CHANGELOG.md`는 Release Please가 자동으로 관리하므로 수동으로 수정하지 마세요.
+5. **Pull Request 생성:** Conventional Commits 형식의 PR 제목, 변경 내용과 이유 요약, 관련 이슈 링크(예: `Closes #123`)를 포함해 `main` 브랜치 대상으로 PR을 제출합니다.
 
 ### PR 체크리스트
 
 리뷰를 요청하기 전에 아래 항목을 확인해 주세요:
 
-- [ ] PR이 `dev` 브랜치를 대상으로 하며 하나의 명확한 범위에 집중되어 있습니다.
+- [ ] 최신 `main`에서 분기한 브랜치이며 `main`을 대상으로 합니다.
+- [ ] PR이 하나의 명확한 범위에 집중되어 있습니다.
+- [ ] PR 제목 및 커밋이 [Conventional Commits](https://www.conventionalcommits.org/) 규칙을 따릅니다.
 - [ ] 불필요한 빌드 산출물, 디버그 로그, 미사용 의존성이 남아 있지 않습니다.
 - [ ] `uv run ruff check .`, `uv run mypy src`, `uv run pytest -v`가 로컬에서 모두 통과합니다.
 - [ ] 금액·상태 불변량, 멱등성 규칙, 실제 바이트 단위 웹훅 서명 검증 무결성이 유지됩니다.
-- [ ] 관련 문서(`README.md`, `examples/`)가 함께 업데이트되었습니다.
+- [ ] 관련 문서(`README.md`, `examples/`, `skills/localkpay/SKILL.md`)가 함께 업데이트되었습니다(`CHANGELOG.md`와 버전 번호는 Release Please에 맡겨 주세요).
 
 ### 코드 리뷰 및 병합 정책
 
 - 메인테이너는 보통 **영업일 기준 5일 이내**에 새 Pull Request를 검토합니다.
-- PR 병합에는 **최소 1명의 메인테이너 승인**과 CI 통과가 필요합니다.
+- `main` 보호 규칙에 따라 모든 PR은 필수 CI 상태 체크 통과와 메인테이너 검토 후 병합됩니다.
+- PR은 **`Squash and merge`** 방식으로 `main`에 병합합니다. Release Please가 정확한 릴리즈 노트와 SemVer 버전을 계산할 수 있도록 PR 제목을 Conventional Commits 형식으로 작성해 주세요.
 - 피드백 요청 후 **14일** 동안 응답이 없으면 PR이 stale 상태로 닫힐 수 있습니다(준비가 되면 언제든 다시 열 수 있습니다).
-- 버전 관리는 [SemVer](https://semver.org/)를 따르며 릴리즈 시 메인테이너가 관리하므로, 별도 요청이 없는 한 PR에서 버전 번호를 올리지 않아도 됩니다.
+- 버전 관리는 [SemVer](https://semver.org/)를 따르며, 버전 번호와 `CHANGELOG.md`는 `main`에서 Release Please가 자동으로 관리하므로 PR에서 수동으로 수정하지 마세요.
 
 ## 컨벤션
 
 - **코드 스타일:** `pyproject.toml`에 정의된 Ruff 및 Mypy(`strict = true`) 설정을 따릅니다. 커밋 전 `uv run ruff check .`와 `uv run mypy src`를 실행하세요.
-- **커밋 메시지:** [Conventional Commits](https://www.conventionalcommits.org/)를 따릅니다 (예: `feat: add toss billing cancel endpoint`, `fix: preserve 409 conflict on idempotency mismatch`, `docs: clarify docker local binding`).
+- **커밋 및 릴리즈:** 커밋 메시지는 [Conventional Commits](https://www.conventionalcommits.org/) 규칙을 따릅니다(`feat:`, `fix:`, `perf:`, `deprecated:`, `removed:`, `security:` 등 — 호환성이 깨지는 변경은 `!` 또는 `BREAKING CHANGE:` 사용). 패키지 버전 번호와 `CHANGELOG.md`는 Release Please가 자동으로 관리하므로 수동으로 수정하지 마세요.
 - **라이선스:** 기여를 제출함으로써 해당 기여물이 프로젝트의 [MIT License](./LICENSE)에 따라 배포되는 것에 동의합니다.
 
 ## 커뮤니티
