@@ -12,8 +12,8 @@
   </p>
 
   <p>
-    <a href="#빠른-시작">빠른 시작</a> ·
-    <a href="#사용법">사용법</a> ·
+    <a href="https://github.com/meowbutlerdev/localkpay#빠른-시작">빠른 시작</a> ·
+    <a href="https://github.com/meowbutlerdev/localkpay#사용법">사용법</a> ·
     <a href="https://github.com/meowbutlerdev/localkpay/issues">Issues</a> ·
     <a href="https://github.com/meowbutlerdev/localkpay/blob/main/CHANGELOG.md">Changelog</a>
   </p>
