@@ -68,25 +68,30 @@ class PortOneRevokePaymentSchedulesRequest(BaseModel):
     scheduleIds: list[str] | None = None
 
 
+def build_portone_channel(channel_key: str) -> dict[str, str]:
+    """Build a PortOne V2 SelectedChannel object satisfying SDK required fields."""
+    return {
+        "type": "TEST",
+        "id": "channel-localkpay",
+        "key": channel_key,
+        "pgProvider": "TOSSPAYMENTS",
+        "pgMerchantId": "pg-merchant-localkpay",
+    }
+
+
 def format_portone_billing_key(
     row: dict[str, Any],
     metadata: dict[str, Any],
 ) -> dict[str, Any]:
     """Convert internal billing_keys row into PortOne V2 BillingKeyInfo object."""
     status = str(row["status"])
-    channel_key = metadata.get("channel_key", "channel-key-localkpay")
+    channel_key = str(metadata.get("channel_key", "channel-key-localkpay"))
     result: dict[str, Any] = {
         "status": status,
         "billingKey": row["billing_key"],
         "merchantId": "merchant-localkpay",
         "storeId": metadata.get("store_id", "store-localkpay"),
-        "channels": [
-            {
-                "type": "TEST",
-                "id": "channel-localkpay",
-                "key": channel_key,
-            }
-        ],
+        "channels": [build_portone_channel(channel_key)],
         "methods": [
             {
                 "type": "BillingKeyPaymentMethodCard",

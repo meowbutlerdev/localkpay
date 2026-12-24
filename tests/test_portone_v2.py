@@ -203,6 +203,8 @@ async def test_portone_billing_key_issue_get_delete_and_guard(
     billing_key = bk_info["billingKey"]
     assert billing_key.startswith("billing-key-")
     assert bk_info["issuedAt"]
+    assert bk_info["channels"][0]["pgProvider"] == "TOSSPAYMENTS"
+    assert bk_info["channels"][0]["pgMerchantId"] == "pg-merchant-localkpay"
 
     # Idempotency replay returns identical billing key
     replayed = await client.post(
@@ -228,6 +230,8 @@ async def test_portone_billing_key_issue_get_delete_and_guard(
     assert fetched.status_code == 200
     assert fetched.json()["status"] == "ISSUED"
     assert fetched.json()["channels"][0]["key"] == "channel-key-test"
+    assert fetched.json()["channels"][0]["pgProvider"] == "TOSSPAYMENTS"
+    assert fetched.json()["channels"][0]["pgMerchantId"] == "pg-merchant-localkpay"
     assert fetched.json()["methods"][0]["card"]["number"] == "433012******1234"
     assert fetched.json()["customer"]["id"] == "cust-101"
 

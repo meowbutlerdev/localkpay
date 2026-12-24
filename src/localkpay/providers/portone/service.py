@@ -21,6 +21,7 @@ from localkpay.providers.portone.schemas import (
     PortOneIssueBillingKeyRequest,
     PortOnePreRegisterRequest,
     PortOneRevokePaymentSchedulesRequest,
+    build_portone_channel,
     format_portone_billing_key,
     format_portone_cancellation,
     format_portone_payment,
@@ -346,13 +347,7 @@ class PortOneService:
         return {
             "billingKeyInfo": {
                 "billingKey": billing_key,
-                "channels": [
-                    {
-                        "type": "TEST",
-                        "id": "channel-localkpay",
-                        "key": channel_key,
-                    }
-                ],
+                "channels": [build_portone_channel(channel_key)],
                 "issuedAt": now_ts,
             }
         }
