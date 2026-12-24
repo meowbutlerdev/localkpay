@@ -7,11 +7,14 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import get_args
+
+from localkpay.core.models import ProviderName
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "pg-spec-watch.yml"
 SCRIPT_PATH = REPO_ROOT / "scripts" / "pg_spec_watch.py"
-EXPECTED_PROVIDERS = {"toss", "portone", "nicepay", "kakaopay", "naverpay"}
+EXPECTED_PROVIDERS = set(get_args(ProviderName))
 
 
 def _load_watcher_module() -> ModuleType:

@@ -21,9 +21,9 @@ import httpx
 PG_SPEC_TARGETS: dict[str, str] = {
     "toss": "https://docs.tosspayments.com/reference",
     "portone": "https://developers.portone.io/api/rest-v2/payment",
-    "nicepay": "https://developers.nicepay.co.kr/manual-auth.php",
+    "nicepay": "https://developers.nicepay.co.kr/docs/pg/auth/authorization/",
     "kakaopay": "https://developers.kakaopay.com/docs/payment/online/common",
-    "naverpay": "https://developers.pay.naver.com/docs/v2/api",
+    "naverpay": "https://docs.pay.naver.com/docs/common/online-payment-overview/",
 }
 
 DEFAULT_STATE_FILE = Path(".github/pg-watch-state.json")

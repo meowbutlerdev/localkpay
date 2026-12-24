@@ -25,6 +25,7 @@ Implement a deterministic PG provider package under `src/localkpay/providers/<na
    - Update `infer_provider_and_endpoint` in `src/localkpay/core/idempotency.py`.
    - Add provider-specific error/conflict body formatting in `src/localkpay/app.py` and mount the router carefully (keep NaverPay mounted before PortOne; avoid `/v1/...` collisions like NicePay's `/nicepay` prefix).
    - Update `/_sandbox/seed` or CLI `--provider` options in `src/localkpay/admin/router.py` and `src/localkpay/cli/main.py` if applicable.
+   - Register the provider's official API doc URL in `PG_SPEC_TARGETS` (`scripts/pg_spec_watch.py`) and refresh `.github/pg-watch-state.json` via `--update-state`.
 4. **Add integration tests (`tests/test_<name>.py`):** Mirror `tests/test_toss_v2.py` covering auth failures, approval, single-use tokens, partial/full cancel, idempotency replay/`409`, and auto-webhook dispatch.
 
 ## Constraints
