@@ -4,6 +4,14 @@
 
 이 문서는 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 형식을 따르며, 이 프로젝트는 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)을 준수합니다.
 
+## [1.1.0](https://github.com/meowbutlerdev/localkpay/compare/v1.0.2...v1.1.0) (2026-12-24)
+
+
+### Added
+
+* PG 공식 문서·스펙 변경 감지 워크플로우 복구 ([#9](https://github.com/meowbutlerdev/localkpay/issues/9)) ([6df2c6e](https://github.com/meowbutlerdev/localkpay/commit/6df2c6ed0c44027392b4e68464a1fe596483ca17))
+* **portone:** 빌링키 발급·조회·삭제 및 결제 예약 API 추가 ([#11](https://github.com/meowbutlerdev/localkpay/issues/11)) ([95f405b](https://github.com/meowbutlerdev/localkpay/commit/95f405b1a077e33e2ab9f8b9f50fcbe573c8589c))
+
 ## [1.0.2](https://github.com/meowbutlerdev/localkpay/compare/v1.0.1...v1.0.2) (2026-12-23)
 
 
