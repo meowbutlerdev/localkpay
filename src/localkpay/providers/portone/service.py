@@ -422,6 +422,9 @@ class PortOneService:
             "channel_key": p.channelKey or "channel-key-localkpay",
             "schedule_id": schedule_id,
             "time_to_pay": req.timeToPay,
+            "is_cultural_expense": p.isCulturalExpense,
+            "is_escrow": p.isEscrow,
+            "custom_data": "" if p.customData is None else p.customData,
         }
         if p.customer:
             metadata["customer"] = p.customer
@@ -491,7 +494,17 @@ class PortOneService:
     def revoke_payment_schedules(
         self, req: PortOneRevokePaymentSchedulesRequest
     ) -> dict[str, Any]:
-        schedule_ids = list(dict.fromkeys(sid for sid in (req.scheduleIds or []) if sid))
+        if req.scheduleIds is not None:
+            if any(not sid.strip() for sid in req.scheduleIds):
+                raise DomainError(
+                    code="INVALID_REQUEST",
+                    message="scheduleIds에 빈 예약 ID를 포함할 수 없습니다.",
+                    status_code=400,
+                )
+            schedule_ids = list(dict.fromkeys(sid.strip() for sid in req.scheduleIds))
+        else:
+            schedule_ids = []
+
         if not req.billingKey and not schedule_ids:
             raise DomainError(
                 code="INVALID_REQUEST",
@@ -536,6 +549,16 @@ class PortOneService:
                             status_code=404,
                         )
                     rec = dict(row)
+                    rec_meta = loads_json(rec.get("metadata_json"))
+                    if req.storeId and rec_meta.get("store_id") != req.storeId:
+                        raise DomainError(
+                            code="PAYMENT_SCHEDULE_NOT_FOUND",
+                            message=(
+                                f"지정한 상점({req.storeId})에서 "
+                                f"결제 예약을 찾을 수 없습니다: {sid}"
+                            ),
+                            status_code=404,
+                        )
                     if req.billingKey and rec.get("billing_key") != req.billingKey:
                         raise DomainError(
                             code="INVALID_REQUEST",
@@ -567,6 +590,12 @@ class PortOneService:
                     (req.billingKey,),
                 ).fetchall()
                 targets = [dict(r) for r in rows]
+                if req.storeId:
+                    targets = [
+                        r
+                        for r in targets
+                        if loads_json(r.get("metadata_json")).get("store_id") == req.storeId
+                    ]
 
             for rec in targets:
                 metadata = loads_json(rec.get("metadata_json"))

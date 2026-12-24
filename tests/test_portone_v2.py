@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
+import json
 import time
 
 import httpx
@@ -221,10 +223,11 @@ async def test_portone_billing_key_issue_get_delete_and_guard(
     assert conflict.status_code == 409
     assert conflict.json()["type"] == "IDEMPOTENCY_KEY_CONFLICT"
 
-    # 2. Get billing key
+    # 2. Get billing key (includes SDK-required channels field)
     fetched = await client.get(f"/billing-keys/{billing_key}", headers=_portone_auth())
     assert fetched.status_code == 200
     assert fetched.json()["status"] == "ISSUED"
+    assert fetched.json()["channels"][0]["key"] == "channel-key-test"
     assert fetched.json()["methods"][0]["card"]["number"] == "433012******1234"
     assert fetched.json()["customer"]["id"] == "cust-101"
 
@@ -416,3 +419,126 @@ async def test_portone_payment_schedule_create_get_and_revoke(
     assert rev_all.json()["revokedScheduleIds"] == [sched_id_2]
     got2 = await client.get(f"/payment-schedules/{sched_id_2}", headers=_portone_auth())
     assert got2.json()["status"] == "REVOKED"
+    assert got2.json()["isCulturalExpense"] is False
+    assert got2.json()["isEscrow"] is False
+    assert isinstance(got2.json()["customer"], dict)
+    assert got2.json()["customData"] == ""
+
+
+async def test_portone_sdk_requestbody_blank_ids_store_scope_and_concurrent_idempotency(
+    client: httpx.AsyncClient,
+) -> None:
+    # 1. Concurrent POST /billing-keys with same Idempotency-Key -> serialized, single key
+    bk_payload = {"storeId": "store-A", "channelKey": "ch-A", "customer": {"id": "c-1"}}
+    r1, r2 = await asyncio.gather(
+        client.post(
+            "/billing-keys",
+            headers={**_portone_auth(), "Idempotency-Key": "po-concurrent-bk"},
+            json=bk_payload,
+        ),
+        client.post(
+            "/billing-keys",
+            headers={**_portone_auth(), "Idempotency-Key": "po-concurrent-bk"},
+            json=bk_payload,
+        ),
+    )
+    assert r1.status_code == 200 and r2.status_code == 200
+    bk = r1.json()["billingKeyInfo"]["billingKey"]
+    assert r2.json()["billingKeyInfo"]["billingKey"] == bk
+
+    # 2. Concurrent POST /payments/{id}/schedule with same Idempotency-Key -> no 409 overwrite
+    sched_payload = {
+        "payment": {
+            "storeId": "store-A",
+            "billingKey": bk,
+            "orderName": "동시 예약 테스트",
+            "amount": {"total": 12000, "taxFree": 0},
+            "customData": "plan=pro",
+        },
+        "timeToPay": "2027-03-01T00:00:00Z",
+    }
+    s1, s2 = await asyncio.gather(
+        client.post(
+            "/payments/po-conc-sched-1/schedule",
+            headers={**_portone_auth(), "Idempotency-Key": "po-concurrent-sched"},
+            json=sched_payload,
+        ),
+        client.post(
+            "/payments/po-conc-sched-1/schedule",
+            headers={**_portone_auth(), "Idempotency-Key": "po-concurrent-sched"},
+            json=sched_payload,
+        ),
+    )
+    assert s1.status_code == 200 and s2.status_code == 200
+    sched_id = s1.json()["schedule"]["id"]
+    assert s2.json()["schedule"]["id"] == sched_id
+
+    # Verify PaymentSchedule SDK-required fields
+    got = await client.get(f"/payment-schedules/{sched_id}", headers=_portone_auth())
+    assert got.status_code == 200
+    body = got.json()
+    assert body["isCulturalExpense"] is False
+    assert body["isEscrow"] is False
+    assert body["customer"] == {}
+    assert body["customData"] == "plan=pro"
+
+    # 3. Blank scheduleIds must be rejected (must NOT fall back to billingKey mass-revoke)
+    blank1 = await client.request(
+        "DELETE",
+        "/payment-schedules",
+        headers=_portone_auth(),
+        json={"billingKey": bk, "scheduleIds": [""]},
+    )
+    assert blank1.status_code == 400
+    assert blank1.json()["type"] == "INVALID_REQUEST"
+
+    blank2 = await client.request(
+        "DELETE",
+        "/payment-schedules",
+        headers=_portone_auth(),
+        json={"scheduleIds": [sched_id, "   "]},
+    )
+    assert blank2.status_code == 400
+    assert blank2.json()["type"] == "INVALID_REQUEST"
+
+    # Schedule must still be SCHEDULED
+    assert (
+        await client.get(f"/payment-schedules/{sched_id}", headers=_portone_auth())
+    ).json()["status"] == "SCHEDULED"
+
+    # 4. storeId mismatch must NOT revoke store-A's schedule
+    wrong_store_id = await client.request(
+        "DELETE",
+        "/payment-schedules",
+        headers=_portone_auth(),
+        json={"storeId": "store-B", "scheduleIds": [sched_id]},
+    )
+    assert wrong_store_id.status_code == 404
+
+    wrong_store_bk = await client.request(
+        "DELETE",
+        "/payment-schedules",
+        headers=_portone_auth(),
+        json={"storeId": "store-B", "billingKey": bk},
+    )
+    assert wrong_store_bk.status_code == 200
+    assert wrong_store_bk.json()["revokedScheduleIds"] == []
+
+    # 5. Official SDK requestBody query parameter format
+    bad_json_q = await client.delete(
+        "/payment-schedules",
+        headers=_portone_auth(),
+        params={"requestBody": "{invalid-json"},
+    )
+    assert bad_json_q.status_code == 400
+    assert bad_json_q.json()["type"] == "INVALID_REQUEST"
+
+    sdk_revoke = await client.delete(
+        "/payment-schedules",
+        headers=_portone_auth(),
+        params={
+            "requestBody": json.dumps({"storeId": "store-A", "scheduleIds": [sched_id]})
+        },
+    )
+    assert sdk_revoke.status_code == 200
+    assert sdk_revoke.json()["revokedScheduleIds"] == [sched_id]
