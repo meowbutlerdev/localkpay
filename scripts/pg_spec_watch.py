@@ -266,9 +266,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
     elif changes:
         print(build_issue_body(changes, errors=errors or None))
+    elif errors:
+        print("PG spec fetch completed with errors:", file=sys.stderr)
+        for provider, message in sorted(errors.items()):
+            print(f"- {provider}: {message}", file=sys.stderr)
     else:
         print("No PG spec changes detected.")
-    return 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

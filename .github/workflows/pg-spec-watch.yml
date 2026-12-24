@@ -30,29 +30,36 @@ jobs:
       - name: Check PG documentation and spec changes
         id: watch
         run: |
+          set +e
           uv run python scripts/pg_spec_watch.py \
             --state-file .github/pg-watch-state.json \
             --issue-body-out /tmp/pg-spec-issue.md \
             --json > /tmp/pg-spec-result.json
+          WATCH_EXIT=$?
+          set -e
           cat /tmp/pg-spec-result.json
+          echo "exit_code=${WATCH_EXIT}" >> "$GITHUB_OUTPUT"
           if [ -s /tmp/pg-spec-issue.md ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Create GitHub Issue on detected changes
+      - name: Create or update GitHub Issue on detected changes
         if: steps.watch.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          OPEN_ISSUES=$(gh issue list \
+          OPEN_ISSUE_NUMBER=$(gh issue list \
             --label "pg-spec-update" \
             --state open \
+            --limit 1 \
             --json number \
-            --jq 'length')
-          if [ "$OPEN_ISSUES" -gt 0 ]; then
-            echo "An open pg-spec-update issue already exists; skipping duplicate creation."
+            --jq '.[0].number // ""')
+          if [ -n "$OPEN_ISSUE_NUMBER" ]; then
+            echo "Updating existing open pg-spec-update issue #${OPEN_ISSUE_NUMBER} with latest report."
+            gh issue edit "$OPEN_ISSUE_NUMBER" \
+              --body-file /tmp/pg-spec-issue.md
             exit 0
           fi
           gh label create "pg-spec-update" \
@@ -62,3 +69,9 @@ jobs:
             --title "chore(pg): 한국 PG 공식 문서·스펙 변경 감지 ($(date -u +%Y-%m-%d))" \
             --label "pg-spec-update" \
             --body-file /tmp/pg-spec-issue.md
+
+      - name: Fail job if any PG spec fetch failed
+        if: steps.watch.outputs.exit_code != '0'
+        run: |
+          echo "One or more PG spec URLs failed to fetch (exit code: ${{ steps.watch.outputs.exit_code }})."
+          exit 1

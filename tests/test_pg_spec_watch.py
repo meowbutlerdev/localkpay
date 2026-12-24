@@ -114,3 +114,65 @@ def test_watcher_cli_help_exits_zero() -> None:
     )
     assert proc.returncode == 0, f"--help failed: {proc.stderr}"
     assert "usage" in (proc.stdout + proc.stderr).lower()
+
+
+def test_workflow_updates_open_issue_and_fails_on_fetch_error() -> None:
+    content = WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert "gh issue edit" in content
+    assert "exit_code" in content
+
+
+def test_main_returns_nonzero_on_fetch_errors_and_preserves_partial_report(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    import pytest
+
+    mp = monkeypatch
+    assert isinstance(mp, pytest.MonkeyPatch)
+    mod = _load_watcher_module()
+
+    state_file = tmp_path / "state.json"
+    state_file.write_text('{"toss": "' + "a" * 64 + '"}', encoding="utf-8")
+    issue_out = tmp_path / "issue.md"
+
+    # Case 1: partial failure with a detected change -> writes report AND returns 1
+    mp.setattr(
+        mod,
+        "fetch_provider_hashes",
+        lambda targets, timeout=15.0: (
+            {"toss": "b" * 64},
+            {"nicepay": "HTTP 503"},
+        ),
+    )
+    rc_partial = mod.main(
+        [
+            "--state-file",
+            str(state_file),
+            "--issue-body-out",
+            str(issue_out),
+            "--json",
+        ]
+    )
+    assert rc_partial == 1
+    assert issue_out.is_file()
+    report = issue_out.read_text(encoding="utf-8")
+    assert "toss" in report and "nicepay" in report and "HTTP 503" in report
+
+    # Case 2: fetch failure with no changes -> removes stale report AND returns 1
+    mp.setattr(
+        mod,
+        "fetch_provider_hashes",
+        lambda targets, timeout=15.0: ({}, {"toss": "timeout"}),
+    )
+    rc_all_fail = mod.main(
+        [
+            "--state-file",
+            str(state_file),
+            "--issue-body-out",
+            str(issue_out),
+            "--json",
+        ]
+    )
+    assert rc_all_fail == 1
+    assert not issue_out.exists()
