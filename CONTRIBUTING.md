@@ -65,6 +65,7 @@
 2. `src/localkpay/core/repository.py`의 `insert_payment`, `insert_cancel`, `fetch_cancels_for_payment`를 재사용합니다.
 3. `src/localkpay/core/models.py`의 `ProviderName` 및 `src/localkpay/core/idempotency.py`의 `infer_provider_and_endpoint`를 업데이트합니다.
 4. `src/localkpay/app.py`에 라우터를 마운트하고 `tests/test_<name>.py` 통합 테스트를 추가합니다.
+5. `scripts/pg_spec_watch.py`의 `PG_SPEC_TARGETS`에 공식 문서 URL을 등록하고 `.github/pg-watch-state.json` 기준 해시를 갱신합니다.
 
 ### 사소하고 명백한 수정
 
