@@ -5,14 +5,18 @@ from __future__ import annotations
 import hmac
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.security import APIKeyHeader
+from pydantic import ValidationError
 
 from localkpay.core.errors import DomainError
 from localkpay.providers.portone.schemas import (
     PortOneBillingKeyPayRequest,
     PortOneCancelRequest,
+    PortOneCreatePaymentScheduleRequest,
+    PortOneIssueBillingKeyRequest,
     PortOnePreRegisterRequest,
+    PortOneRevokePaymentSchedulesRequest,
 )
 from localkpay.providers.portone.service import PortOneService
 
@@ -111,5 +115,69 @@ def build_portone_router(prefix: str = "") -> APIRouter:
             payment_ref=payment_id,
         )
         return result
+
+    @router.post("/billing-keys")
+    def issue_billing_key(
+        payload: PortOneIssueBillingKeyRequest,
+        svc: PortOneService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.issue_billing_key(payload)
+
+    @router.get("/billing-keys/{billing_key}")
+    def get_billing_key(
+        billing_key: str,
+        svc: PortOneService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.get_billing_key(billing_key)
+
+    @router.delete("/billing-keys/{billing_key}")
+    def delete_billing_key(
+        billing_key: str,
+        svc: PortOneService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.delete_billing_key(billing_key)
+
+    @router.post("/payments/{payment_id}/schedule")
+    def create_payment_schedule(
+        payment_id: str,
+        payload: PortOneCreatePaymentScheduleRequest,
+        svc: PortOneService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.create_payment_schedule(payment_id, payload)
+
+    @router.get("/payment-schedules/{payment_schedule_id}")
+    def get_payment_schedule(
+        payment_schedule_id: str,
+        svc: PortOneService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.get_payment_schedule(payment_schedule_id)
+
+    @router.delete("/payment-schedules")
+    def revoke_payment_schedules(
+        payload: PortOneRevokePaymentSchedulesRequest | None = Body(default=None),
+        requestBody: str | None = Query(default=None),
+        billingKey: str | None = Query(default=None),
+        scheduleIds: list[str] | None = Query(default=None),
+        storeId: str | None = Query(default=None),
+        svc: PortOneService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        if payload is not None:
+            req = payload
+        elif requestBody is not None:
+            try:
+                req = PortOneRevokePaymentSchedulesRequest.model_validate_json(requestBody)
+            except ValidationError as exc:
+                raise DomainError(
+                    code="INVALID_REQUEST",
+                    message="requestBody 쿼리 파라미터가 올바른 JSON 형식이 아닙니다.",
+                    status_code=400,
+                ) from exc
+        else:
+            req = PortOneRevokePaymentSchedulesRequest(
+                storeId=storeId,
+                billingKey=billingKey,
+                scheduleIds=scheduleIds,
+            )
+        return svc.revoke_payment_schedules(req)
 
     return router

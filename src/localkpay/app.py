@@ -117,6 +117,28 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
     db = Database(cfg.normalized_db_path)
     chaos = ChaosEngine(db)
     idempotency = IdempotencyStore(db)
+    idempotency_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+    idempotency_lock_refs: dict[tuple[str, str, str], int] = {}
+
+    @asynccontextmanager
+    async def _acquire_idempotency_lock(
+        lock_key: tuple[str, str, str],
+    ) -> AsyncIterator[None]:
+        lock = idempotency_locks.get(lock_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            idempotency_locks[lock_key] = lock
+        idempotency_lock_refs[lock_key] = idempotency_lock_refs.get(lock_key, 0) + 1
+        try:
+            async with lock:
+                yield
+        finally:
+            remaining = idempotency_lock_refs.get(lock_key, 1) - 1
+            if remaining <= 0:
+                idempotency_lock_refs.pop(lock_key, None)
+                idempotency_locks.pop(lock_key, None)
+            else:
+                idempotency_lock_refs[lock_key] = remaining
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -184,98 +206,105 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
 
         provider, norm_endpoint = infer_provider_and_endpoint(path)
         idempotency_key = request.headers.get("Idempotency-Key")
-        request_hash: str | None = None
+        is_idempotent_post = request.method.upper() == "POST" and bool(idempotency_key)
 
-        if request.method.upper() == "POST" and idempotency_key:
-            raw_body = await request.body()
-            request_hash = hash_request_body(raw_body)
-            lookup = idempotency.check(
-                provider=provider,
-                endpoint=norm_endpoint,
-                idempotency_key=idempotency_key,
-                request_hash=request_hash,
-            )
-            if lookup.outcome == "conflict":
-                return JSONResponse(
-                    status_code=409,
-                    content=_build_idempotency_conflict_body(provider, idempotency_key),
+        async def _execute_request() -> Response:
+            request_hash: str | None = None
+            if is_idempotent_post and idempotency_key:
+                raw_body = await request.body()
+                request_hash = hash_request_body(raw_body)
+                lookup = idempotency.check(
+                    provider=provider,
+                    endpoint=norm_endpoint,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
                 )
-            if lookup.outcome == "replay":
-                replay_headers = dict(lookup.response_headers or {})
-                replay_headers["X-Idempotency-Replayed"] = "true"
-                return Response(
-                    content=lookup.response_body,
-                    status_code=lookup.status_code,
-                    media_type="application/json",
-                    headers=replay_headers,
+                if lookup.outcome == "conflict":
+                    return JSONResponse(
+                        status_code=409,
+                        content=_build_idempotency_conflict_body(provider, idempotency_key),
+                    )
+                if lookup.outcome == "replay":
+                    replay_headers = dict(lookup.response_headers or {})
+                    replay_headers["X-Idempotency-Replayed"] = "true"
+                    return Response(
+                        content=lookup.response_body,
+                        status_code=lookup.status_code,
+                        media_type="application/json",
+                        headers=replay_headers,
+                    )
+
+            rule = chaos.match_and_consume(path, request.method)
+            if rule is not None:
+                if rule.mode == "delay":
+                    if rule.delay_ms > 0:
+                        await asyncio.sleep(rule.delay_ms / 1000.0)
+                elif rule.mode == "timeout":
+                    delay = rule.delay_ms if rule.delay_ms > 0 else 500
+                    await asyncio.sleep(delay / 1000.0)
+                    return JSONResponse(
+                        status_code=rule.status_code,
+                        content=build_fault_error_body(provider, rule),
+                        headers={"X-Localkpay-Fault": "timeout"},
+                    )
+                elif rule.mode == "http_error":
+                    if rule.delay_ms > 0:
+                        await asyncio.sleep(rule.delay_ms / 1000.0)
+                    return JSONResponse(
+                        status_code=rule.status_code,
+                        content=build_fault_error_body(provider, rule),
+                        headers={"X-Localkpay-Fault": "http_error"},
+                    )
+
+            response = await call_next(request)
+
+            # Read response body so we can both save idempotency and handle commit_then_fail
+            body_chunks: list[bytes] = []
+            async for chunk in response.body_iterator:  # type: ignore[attr-defined]
+                if isinstance(chunk, str):
+                    body_chunks.append(chunk.encode("utf-8"))
+                else:
+                    body_chunks.append(bytes(chunk))
+            resp_body_bytes = b"".join(body_chunks)
+
+            if (
+                is_idempotent_post
+                and idempotency_key
+                and request_hash is not None
+                and response.status_code < 500
+                and response.status_code not in {401, 403, 422}
+                and not (rule is not None and rule.mode == "commit_then_fail")
+            ):
+                idempotency.save(
+                    provider=provider,
+                    endpoint=norm_endpoint,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                    status_code=response.status_code,
+                    response_body=resp_body_bytes.decode("utf-8", errors="replace"),
+                    response_headers={},
                 )
 
-        rule = chaos.match_and_consume(path, request.method)
-        if rule is not None:
-            if rule.mode == "delay":
+            if rule is not None and rule.mode == "commit_then_fail":
                 if rule.delay_ms > 0:
                     await asyncio.sleep(rule.delay_ms / 1000.0)
-            elif rule.mode == "timeout":
-                delay = rule.delay_ms if rule.delay_ms > 0 else 500
-                await asyncio.sleep(delay / 1000.0)
                 return JSONResponse(
                     status_code=rule.status_code,
                     content=build_fault_error_body(provider, rule),
-                    headers={"X-Localkpay-Fault": "timeout"},
-                )
-            elif rule.mode == "http_error":
-                if rule.delay_ms > 0:
-                    await asyncio.sleep(rule.delay_ms / 1000.0)
-                return JSONResponse(
-                    status_code=rule.status_code,
-                    content=build_fault_error_body(provider, rule),
-                    headers={"X-Localkpay-Fault": "http_error"},
+                    headers={"X-Localkpay-Fault": "commit_then_fail"},
                 )
 
-        response = await call_next(request)
-
-        # Read response body so we can both save idempotency and handle commit_then_fail
-        body_chunks: list[bytes] = []
-        async for chunk in response.body_iterator:  # type: ignore[attr-defined]
-            if isinstance(chunk, str):
-                body_chunks.append(chunk.encode("utf-8"))
-            else:
-                body_chunks.append(bytes(chunk))
-        resp_body_bytes = b"".join(body_chunks)
-
-        if (
-            request.method.upper() == "POST"
-            and idempotency_key
-            and request_hash is not None
-            and response.status_code < 500
-            and response.status_code not in {401, 403, 422}
-            and not (rule is not None and rule.mode == "commit_then_fail")
-        ):
-            idempotency.save(
-                provider=provider,
-                endpoint=norm_endpoint,
-                idempotency_key=idempotency_key,
-                request_hash=request_hash,
+            return Response(
+                content=resp_body_bytes,
                 status_code=response.status_code,
-                response_body=resp_body_bytes.decode("utf-8", errors="replace"),
-                response_headers={},
+                headers=dict(response.headers),
+                media_type=response.media_type,
             )
 
-        if rule is not None and rule.mode == "commit_then_fail":
-            if rule.delay_ms > 0:
-                await asyncio.sleep(rule.delay_ms / 1000.0)
-            return JSONResponse(
-                status_code=rule.status_code,
-                content=build_fault_error_body(provider, rule),
-                headers={"X-Localkpay-Fault": "commit_then_fail"},
-            )
-
-        return Response(
-            content=resp_body_bytes,
-            status_code=response.status_code,
-            headers=dict(response.headers),
-            media_type=response.media_type,
-        )
+        if is_idempotent_post and idempotency_key:
+            async with _acquire_idempotency_lock((provider, norm_endpoint, idempotency_key)):
+                return await _execute_request()
+        return await _execute_request()
 
     # Register CORSMiddleware after sandbox_middleware so Starlette's LIFO stack
     # runs CORS outermost (handling OPTIONS preflight and adding CORS headers to
