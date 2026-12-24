@@ -362,16 +362,32 @@ async def test_portone_payment_schedule_create_get_and_revoke(
     )
     assert still_scheduled.json()["status"] == "SCHEDULED"
 
-    # 4. Revoke s1 by scheduleIds
+    # 4. Revoke s1 by scheduleIds (duplicates deduplicated cleanly)
     rev1 = await client.request(
         "DELETE",
         "/payment-schedules",
         headers=_portone_auth(),
-        json={"scheduleIds": [sched_id_1]},
+        json={"scheduleIds": [sched_id_1, sched_id_1]},
     )
     assert rev1.status_code == 200
     assert rev1.json()["revokedScheduleIds"] == [sched_id_1]
     assert rev1.json()["revokedAt"]
+
+    # Invalid timeToPay format -> 400 INVALID_REQUEST
+    bad_time = await client.post(
+        "/payments/po-sched-bad-time/schedule",
+        headers=_portone_auth(),
+        json={
+            "payment": {
+                "billingKey": bk,
+                "orderName": "잘못된 시각",
+                "amount": {"total": 10000, "taxFree": 0},
+            },
+            "timeToPay": "not-a-timestamp",
+        },
+    )
+    assert bad_time.status_code == 400
+    assert bad_time.json()["type"] == "INVALID_REQUEST"
 
     got_revoked = await client.get(
         f"/payment-schedules/{sched_id_1}", headers=_portone_auth()

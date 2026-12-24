@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 from localkpay.core.db import Database, dumps_json, loads_json, now_utc_iso
@@ -401,6 +402,16 @@ class PortOneService:
     def create_payment_schedule(
         self, payment_id: str, req: PortOneCreatePaymentScheduleRequest
     ) -> dict[str, Any]:
+        try:
+            datetime.fromisoformat(req.timeToPay.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise DomainError(
+                code="INVALID_REQUEST",
+                message=(
+                    f"timeToPay는 유효한 ISO-8601 날짜/시각 문자열이어야 합니다: {req.timeToPay}"
+                ),
+                status_code=400,
+            ) from exc
         p = req.payment
         breakdown = compute_amounts(p.amount.total, p.amount.taxFree)
         now_ts = now_utc_iso()
@@ -480,7 +491,7 @@ class PortOneService:
     def revoke_payment_schedules(
         self, req: PortOneRevokePaymentSchedulesRequest
     ) -> dict[str, Any]:
-        schedule_ids = [sid for sid in (req.scheduleIds or []) if sid]
+        schedule_ids = list(dict.fromkeys(sid for sid in (req.scheduleIds or []) if sid))
         if not req.billingKey and not schedule_ids:
             raise DomainError(
                 code="INVALID_REQUEST",
