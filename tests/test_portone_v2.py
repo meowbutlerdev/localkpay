@@ -171,3 +171,232 @@ def test_portone_standard_webhooks_hmac_real_bytes() -> None:
     assert not verify_portone_webhook(
         raw_body=raw_body, headers=headers, secret="whsec_" + base64.b64encode(b"wrong").decode()
     ).valid
+
+
+async def test_portone_billing_key_issue_get_delete_and_guard(
+    client: httpx.AsyncClient,
+) -> None:
+    # 1. Issue billing key with Idempotency-Key
+    issue_payload = {
+        "storeId": "store-test-1",
+        "channelKey": "channel-key-test",
+        "customer": {"id": "cust-101"},
+        "method": {
+            "card": {
+                "credential": {
+                    "number": "4330123456781234",
+                    "expiryYear": "29",
+                    "expiryMonth": "12",
+                }
+            }
+        },
+    }
+    issued = await client.post(
+        "/billing-keys",
+        headers={**_portone_auth(), "Idempotency-Key": "po-bk-issue-1"},
+        json=issue_payload,
+    )
+    assert issued.status_code == 200
+    bk_info = issued.json()["billingKeyInfo"]
+    billing_key = bk_info["billingKey"]
+    assert billing_key.startswith("billing-key-")
+    assert bk_info["issuedAt"]
+
+    # Idempotency replay returns identical billing key
+    replayed = await client.post(
+        "/portone/billing-keys",
+        headers={**_portone_auth(), "Idempotency-Key": "po-bk-issue-1"},
+        json=issue_payload,
+    )
+    assert replayed.status_code == 200
+    assert replayed.headers.get("x-idempotency-replayed") == "true"
+    assert replayed.json()["billingKeyInfo"]["billingKey"] == billing_key
+
+    # Idempotency conflict returns PortOne error shape
+    conflict = await client.post(
+        "/billing-keys",
+        headers={**_portone_auth(), "Idempotency-Key": "po-bk-issue-1"},
+        json={**issue_payload, "storeId": "store-other"},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["type"] == "IDEMPOTENCY_KEY_CONFLICT"
+
+    # 2. Get billing key
+    fetched = await client.get(f"/billing-keys/{billing_key}", headers=_portone_auth())
+    assert fetched.status_code == 200
+    assert fetched.json()["status"] == "ISSUED"
+    assert fetched.json()["methods"][0]["card"]["number"] == "433012******1234"
+    assert fetched.json()["customer"]["id"] == "cust-101"
+
+    # 3. Pay with issued billing key succeeds
+    paid = await client.post(
+        "/payments/po-bk-pay-1/billing-key",
+        headers=_portone_auth(),
+        json={
+            "billingKey": billing_key,
+            "orderName": "월간 구독",
+            "amount": {"total": 9900, "taxFree": 0},
+        },
+    )
+    assert paid.status_code == 200
+
+    # 4. Delete billing key
+    deleted = await client.delete(f"/billing-keys/{billing_key}", headers=_portone_auth())
+    assert deleted.status_code == 200
+    assert deleted.json()["deletedAt"]
+
+    # Get shows DELETED with deletedAt
+    fetched_deleted = await client.get(
+        f"/portone/billing-keys/{billing_key}", headers=_portone_auth()
+    )
+    assert fetched_deleted.status_code == 200
+    assert fetched_deleted.json()["status"] == "DELETED"
+    assert fetched_deleted.json()["deletedAt"]
+
+    # Duplicate delete -> 409 BILLING_KEY_ALREADY_DELETED
+    dup_del = await client.delete(f"/billing-keys/{billing_key}", headers=_portone_auth())
+    assert dup_del.status_code == 409
+    assert dup_del.json()["type"] == "BILLING_KEY_ALREADY_DELETED"
+
+    # Paying with deleted billing key -> 400 BILLING_KEY_ALREADY_DELETED
+    pay_deleted = await client.post(
+        "/payments/po-bk-pay-2/billing-key",
+        headers=_portone_auth(),
+        json={
+            "billingKey": billing_key,
+            "orderName": "삭제된 키 결제 시도",
+            "amount": {"total": 9900, "taxFree": 0},
+        },
+    )
+    assert pay_deleted.status_code == 400
+    assert pay_deleted.json()["type"] == "BILLING_KEY_ALREADY_DELETED"
+
+    # Unknown billing key -> 404 BILLING_KEY_NOT_FOUND
+    missing = await client.get("/billing-keys/billing-key-missing", headers=_portone_auth())
+    assert missing.status_code == 404
+    assert missing.json()["type"] == "BILLING_KEY_NOT_FOUND"
+
+
+async def test_portone_payment_schedule_create_get_and_revoke(
+    client: httpx.AsyncClient,
+) -> None:
+    # Issue a billing key first
+    issued = await client.post(
+        "/billing-keys",
+        headers=_portone_auth(),
+        json={"customer": {"id": "cust-sched"}},
+    )
+    assert issued.status_code == 200
+    bk = issued.json()["billingKeyInfo"]["billingKey"]
+
+    # 1. Create two payment schedules
+    s1 = await client.post(
+        "/payments/po-sched-1/schedule",
+        headers={**_portone_auth(), "Idempotency-Key": "po-sched-idem-1"},
+        json={
+            "payment": {
+                "billingKey": bk,
+                "orderName": "정기결제 1회차",
+                "amount": {"total": 15000, "taxFree": 1000},
+                "currency": "KRW",
+                "customer": {"id": "cust-sched"},
+            },
+            "timeToPay": "2027-01-15T09:00:00Z",
+        },
+    )
+    assert s1.status_code == 200
+    sched_id_1 = s1.json()["schedule"]["id"]
+
+    # Duplicate schedule for same paymentId -> 409 PAYMENT_SCHEDULE_ALREADY_EXISTS
+    dup = await client.post(
+        "/payments/po-sched-1/schedule",
+        headers=_portone_auth(),
+        json={
+            "payment": {
+                "billingKey": bk,
+                "orderName": "중복 예약",
+                "amount": {"total": 15000, "taxFree": 0},
+            },
+            "timeToPay": "2027-01-16T09:00:00Z",
+        },
+    )
+    assert dup.status_code == 409
+    assert dup.json()["type"] == "PAYMENT_SCHEDULE_ALREADY_EXISTS"
+
+    s2 = await client.post(
+        "/portone/payments/po-sched-2/schedule",
+        headers=_portone_auth(),
+        json={
+            "payment": {
+                "billingKey": bk,
+                "orderName": "정기결제 2회차",
+                "amount": {"total": 15000, "taxFree": 0},
+            },
+            "timeToPay": "2027-02-15T09:00:00Z",
+        },
+    )
+    assert s2.status_code == 200
+    sched_id_2 = s2.json()["schedule"]["id"]
+
+    # 2. Get payment schedule
+    got = await client.get(f"/payment-schedules/{sched_id_1}", headers=_portone_auth())
+    assert got.status_code == 200
+    assert got.json()["status"] == "SCHEDULED"
+    assert got.json()["paymentId"] == "po-sched-1"
+    assert got.json()["billingKey"] == bk
+    assert got.json()["totalAmount"] == 15000
+    assert got.json()["taxFreeAmount"] == 1000
+    assert got.json()["timeToPay"] == "2027-01-15T09:00:00Z"
+
+    # 3. Revoke with mismatched billingKey -> 400 atomic failure (s1 stays SCHEDULED)
+    bad_revoke = await client.request(
+        "DELETE",
+        "/payment-schedules",
+        headers=_portone_auth(),
+        json={"billingKey": "billing-key-other", "scheduleIds": [sched_id_1]},
+    )
+    assert bad_revoke.status_code == 400
+    assert bad_revoke.json()["type"] == "INVALID_REQUEST"
+    still_scheduled = await client.get(
+        f"/payment-schedules/{sched_id_1}", headers=_portone_auth()
+    )
+    assert still_scheduled.json()["status"] == "SCHEDULED"
+
+    # 4. Revoke s1 by scheduleIds
+    rev1 = await client.request(
+        "DELETE",
+        "/payment-schedules",
+        headers=_portone_auth(),
+        json={"scheduleIds": [sched_id_1]},
+    )
+    assert rev1.status_code == 200
+    assert rev1.json()["revokedScheduleIds"] == [sched_id_1]
+    assert rev1.json()["revokedAt"]
+
+    got_revoked = await client.get(
+        f"/payment-schedules/{sched_id_1}", headers=_portone_auth()
+    )
+    assert got_revoked.json()["status"] == "REVOKED"
+    assert got_revoked.json()["revokedAt"]
+
+    # Double revoke -> 409 PAYMENT_SCHEDULE_ALREADY_REVOKED
+    dup_rev = await client.request(
+        "DELETE",
+        "/payment-schedules",
+        headers=_portone_auth(),
+        json={"scheduleIds": [sched_id_1]},
+    )
+    assert dup_rev.status_code == 409
+    assert dup_rev.json()["type"] == "PAYMENT_SCHEDULE_ALREADY_REVOKED"
+
+    # 5. Revoke all remaining schedules by billingKey (revokes s2)
+    rev_all = await client.request(
+        "DELETE",
+        "/portone/payment-schedules",
+        headers=_portone_auth(),
+        json={"billingKey": bk},
+    )
+    assert rev_all.status_code == 200
+    assert rev_all.json()["revokedScheduleIds"] == [sched_id_2]
+    got2 = await client.get(f"/payment-schedules/{sched_id_2}", headers=_portone_auth())
+    assert got2.json()["status"] == "REVOKED"

@@ -42,7 +42,7 @@ Focus on the 80% most-used entry points:
 ## Common Recipes
 - **Default Auth Credentials:**
   - Toss v2: `Authorization: Basic base64("test_sk_localkpay:")`
-  - PortOne V2: `Authorization: PortOne test_portone_secret_localkpay`
+  - PortOne V2 (`/payments/...`, `/billing-keys/...`, `/payment-schedules/...`, `/portone/...`): `Authorization: PortOne test_portone_secret_localkpay`
   - NicePayments v1 (`/nicepay`): `Authorization: Basic base64("S2_test_nicepay_client:test_nicepay_secret_localkpay")`
   - KakaoPay v1: `Authorization: SECRET_KEY test_kakaopay_secret_localkpay`
   - NaverPay: `X-Naver-Client-Id: test_npay_client_id`, `X-Naver-Client-Secret: test_npay_client_secret`

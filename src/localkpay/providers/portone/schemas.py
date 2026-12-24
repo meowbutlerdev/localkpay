@@ -36,6 +36,94 @@ class PortOneBillingKeyPayRequest(BaseModel):
     customer: dict[str, Any] | None = None
 
 
+class PortOneIssueBillingKeyRequest(BaseModel):
+    storeId: str | None = None
+    channelKey: str | None = None
+    customer: dict[str, Any] | None = None
+    method: dict[str, Any] = Field(default_factory=dict)
+    customData: str | None = None
+
+
+class PortOnePaymentSchedulePaymentInput(BaseModel):
+    billingKey: str = Field(..., min_length=1)
+    orderName: str = Field(..., min_length=1)
+    amount: PortOneAmountInput
+    currency: str = Field(default="KRW")
+    storeId: str | None = None
+    channelKey: str | None = None
+    customer: dict[str, Any] | None = None
+
+
+class PortOneCreatePaymentScheduleRequest(BaseModel):
+    payment: PortOnePaymentSchedulePaymentInput
+    timeToPay: str = Field(..., min_length=1)
+
+
+class PortOneRevokePaymentSchedulesRequest(BaseModel):
+    storeId: str | None = None
+    billingKey: str | None = None
+    scheduleIds: list[str] | None = None
+
+
+def format_portone_billing_key(
+    row: dict[str, Any],
+    metadata: dict[str, Any],
+) -> dict[str, Any]:
+    """Convert internal billing_keys row into PortOne V2 BillingKeyInfo object."""
+    status = str(row["status"])
+    result: dict[str, Any] = {
+        "status": status,
+        "billingKey": row["billing_key"],
+        "merchantId": "merchant-localkpay",
+        "storeId": metadata.get("store_id", "store-localkpay"),
+        "methods": [
+            {
+                "type": "BillingKeyPaymentMethodCard",
+                "card": {
+                    "number": row.get("card_number") or "433012******1234",
+                },
+            }
+        ],
+        "issuedAt": row["created_at"],
+    }
+    if metadata.get("customer"):
+        result["customer"] = metadata["customer"]
+    elif row.get("customer_key"):
+        result["customer"] = {"id": row["customer_key"]}
+    if metadata.get("custom_data") is not None:
+        result["customData"] = metadata["custom_data"]
+    if status == "DELETED" and metadata.get("deleted_at"):
+        result["deletedAt"] = metadata["deleted_at"]
+    return result
+
+
+def format_portone_payment_schedule(
+    row: dict[str, Any],
+    metadata: dict[str, Any],
+) -> dict[str, Any]:
+    """Convert internal scheduled payment row into PortOne V2 PaymentSchedule object."""
+    status = str(row["status"])
+    result: dict[str, Any] = {
+        "status": status,
+        "id": metadata.get("schedule_id", row["id"]),
+        "merchantId": "merchant-localkpay",
+        "storeId": metadata.get("store_id", "store-localkpay"),
+        "paymentId": row["payment_key"],
+        "billingKey": row["billing_key"],
+        "orderName": row.get("item_name") or f"주문 {row['payment_key']}",
+        "totalAmount": int(row["total_amount"]),
+        "taxFreeAmount": int(row["tax_free_amount"]),
+        "currency": row["currency"],
+        "timeToPay": metadata.get("time_to_pay"),
+        "createdAt": row["created_at"],
+    }
+    if metadata.get("customer"):
+        result["customer"] = metadata["customer"]
+    if status == "REVOKED" and metadata.get("revoked_at"):
+        result["revokedAt"] = metadata["revoked_at"]
+    return result
+
+
 def format_portone_cancellation(cancel_row: dict[str, Any]) -> dict[str, Any]:
     """Convert internal cancel row into PortOne V2 Cancellation object."""
     return {

@@ -47,7 +47,7 @@
 | PG | 기본 경로 (프리픽스 별칭) | 인증 헤더 | 지원 기능 | 웹훅 / Mock 결제창 |
 |---|---|---|---|---|
 | **토스페이먼츠 v2** | `/v1/...` (`/toss/v1/...`) | `Basic base64(secretKey + ":")` | 승인, 조회(key/orderId), 부분·전액 취소, 가상계좌, 빌링키 발급·결제 | HMAC-SHA256 (`v1:...`) + 자동 발송 |
-| **포트원 V2** | `/payments/...` (`/portone/payments/...`) | `PortOne {apiSecret}` | 사전등록, 조회, 부분·전액 취소, 빌링키 결제 | Standard Webhooks (`whsec_`, `v1,...`) + 자동 발송 |
+| **포트원 V2** | `/payments/...`, `/billing-keys/...`, `/payment-schedules/...` (`/portone/...`) | `PortOne {apiSecret}` | 사전등록, 조회, 부분·전액 취소, 빌링키 발급·조회·삭제·결제, 결제 예약·조회·취소 | Standard Webhooks (`whsec_`, `v1,...`) + 자동 발송 |
 | **나이스페이먼츠 v1** | `/nicepay/v1/...` | `Basic base64(clientKey + ":" + secretKey)` | 승인(`{tid}`), 조회(tid/orderId), 부분·전액 취소 | SHA-256 `signature` + 자동 발송 |
 | **카카오페이 v1** | `/online/v1/payment/...` (`/kakaopay/...`) | `SECRET_KEY {secretKey}` (구 `KakaoAK` 차단) | `ready`, `approve`(1회용 `pg_token`), `cancel`, `order`, `subscription` | Mock 결제창 (`/_mock/kakaopay/checkout/{tid}`) |
 | **네이버페이 결제형** | `/payments/v2/...`, `/payments/v1/cancel`, `/payments/v2.2/list/history` (`/naverpay/...`) | `X-Naver-Client-Id`, `X-Naver-Client-Secret` | `reserve`, `apply`(1회용 `paymentId`), `cancel`, `list/history` | Mock 결제창 (`/_mock/naverpay/checkout/{reserveId}`) |
