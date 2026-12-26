@@ -13,6 +13,10 @@ from localkpay.core.errors import DomainError
 from localkpay.providers.nicepay.schemas import (
     NicePayApproveRequest,
     NicePayCancelRequest,
+    NicePaySubscribeExpireRequest,
+    NicePaySubscribeIssueRequest,
+    NicePaySubscribePayRequest,
+    NicePaySubscribeRegistRequest,
 )
 from localkpay.providers.nicepay.service import NicePayService
 
@@ -81,11 +85,12 @@ def build_nicepay_router(prefix: str = "/nicepay") -> APIRouter:
         svc: NicePayService = Depends(_get_service),
     ) -> dict[str, Any]:
         result = svc.approve_payment(tid, payload)
-        await request.app.state.webhook_dispatcher.dispatch_auto_if_enabled(
-            provider="nicepay",
-            event="payment.paid",
-            payment_ref=tid,
-        )
+        if result.get("status") == "paid":
+            await request.app.state.webhook_dispatcher.dispatch_auto_if_enabled(
+                provider="nicepay",
+                event="payment.paid",
+                payment_ref=tid,
+            )
         return result
 
     @router.post("/v1/payments/{tid}/cancel")
@@ -121,5 +126,50 @@ def build_nicepay_router(prefix: str = "/nicepay") -> APIRouter:
         svc: NicePayService = Depends(_get_service),
     ) -> dict[str, Any]:
         return svc.get_by_tid(tid)
+
+    @router.post("/v1/subscribe/regist")
+    def regist_billing_key(
+        payload: NicePaySubscribeRegistRequest,
+        svc: NicePayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.regist_billing_key(payload)
+
+    @router.post("/v1/subscribe/{tid}/issue")
+    def issue_billing_key(
+        tid: str,
+        payload: NicePaySubscribeIssueRequest,
+        svc: NicePayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.issue_billing_key(tid, payload)
+
+    @router.get("/v1/subscribe/{tid}/issue")
+    def get_billing_issue(
+        tid: str,
+        svc: NicePayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.get_billing_issue(tid)
+
+    @router.post("/v1/subscribe/{bid}/payments")
+    async def approve_billing(
+        bid: str,
+        payload: NicePaySubscribePayRequest,
+        request: Request,
+        svc: NicePayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        result = svc.approve_billing(bid, payload)
+        await request.app.state.webhook_dispatcher.dispatch_auto_if_enabled(
+            provider="nicepay",
+            event="payment.paid",
+            payment_ref=str(result["tid"]),
+        )
+        return result
+
+    @router.post("/v1/subscribe/{bid}/expire")
+    def expire_billing_key(
+        bid: str,
+        payload: NicePaySubscribeExpireRequest,
+        svc: NicePayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.expire_billing_key(bid, payload)
 
     return router
