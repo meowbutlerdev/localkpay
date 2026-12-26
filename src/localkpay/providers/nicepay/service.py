@@ -98,7 +98,10 @@ class NicePayService:
             )
         payload = "".join([*parts, edi_date, self._config.nicepay_secret_key]).encode("utf-8")
         expected = hashlib.sha256(payload).hexdigest()
-        if not hmac.compare_digest(sign_data.strip().lower(), expected.lower()):
+        if not hmac.compare_digest(
+            sign_data.strip().lower().encode("utf-8"),
+            expected.lower().encode("utf-8"),
+        ):
             raise DomainError(
                 code="U312",
                 message="SIGN DATA 검증에 실패하였습니다.",

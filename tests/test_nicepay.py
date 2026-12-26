@@ -578,6 +578,28 @@ async def test_nicepay_approve_cancel_sign_data_and_concurrent_2tr_issue(
     assert bad_approve.status_code == 400
     assert bad_approve.json()["resultCode"] == "U312"
 
+    # Approve with non-ASCII signData -> 400 U312 (must not 500 via TypeError)
+    non_ascii_approve = await client.post(
+        f"/nicepay/v1/payments/{tid}",
+        headers=_nicepay_auth(),
+        json={
+            "amount": 15000,
+            "orderId": "np_sign_ord_1",
+            "ediDate": edi_date,
+            "signData": "한글서명데이터",
+        },
+    )
+    assert non_ascii_approve.status_code == 400
+    assert non_ascii_approve.json()["resultCode"] == "U312"
+
+    # Non-ASCII Basic auth credentials -> 401 (must not 500 via TypeError)
+    non_ascii_auth = await client.post(
+        f"/nicepay/v1/payments/{tid}",
+        headers=_nicepay_auth(client_id="한글키", secret_key="비밀키"),
+        json={"amount": 15000},
+    )
+    assert non_ascii_auth.status_code == 401
+
     # Approve with valid signData -> 200
     good_approve_sig = _sign_data(
         tid, "15000", edi_date, secret_key=sandbox_config.nicepay_secret_key

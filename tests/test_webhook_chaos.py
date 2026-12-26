@@ -473,3 +473,21 @@ async def test_portone_verify_malformed_whsec_secret_returns_invalid(
     )
     assert resp.status_code == 200
     assert resp.json()["valid"] is False
+
+    # Non-ASCII webhook signature must return valid=False, not TypeError / HTTP 500
+    non_ascii_resp = await client.post(
+        "/_sandbox/webhooks/verify",
+        json={
+            "provider": "toss",
+            "headers": {
+                "tosspayments-webhook-transmission-time": datetime.now(UTC)
+                .replace(microsecond=0)
+                .isoformat()
+                .replace("+00:00", "Z"),
+                "tosspayments-webhook-signature": "v1:한글서명",
+            },
+            "body": "{}",
+        },
+    )
+    assert non_ascii_resp.status_code == 200
+    assert non_ascii_resp.json()["valid"] is False

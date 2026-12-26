@@ -45,7 +45,7 @@ def verify_portone_auth(
         )
     provided = auth[len("PortOne ") :].strip()
     expected: str = request.app.state.config.portone_api_secret
-    if not hmac.compare_digest(provided, expected):
+    if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
         raise DomainError(
             code="UNAUTHORIZED",
             message="유효하지 않은 PortOne API Secret입니다.",

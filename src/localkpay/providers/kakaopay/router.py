@@ -64,7 +64,7 @@ def verify_kakaopay_auth(
         )
     provided = auth[len("SECRET_KEY ") :].strip()
     expected: str = request.app.state.config.kakaopay_secret_key
-    if not hmac.compare_digest(provided, expected):
+    if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
         raise DomainError(
             code="UNAUTHORIZED",
             message="유효하지 않은 KakaoPay SECRET_KEY입니다.",

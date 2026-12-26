@@ -57,7 +57,7 @@ def verify_nicepay_auth(
 
     cfg = request.app.state.config
     expected = f"{cfg.nicepay_client_id}:{cfg.nicepay_secret_key}"
-    if not hmac.compare_digest(decoded, expected):
+    if not hmac.compare_digest(decoded.encode("utf-8"), expected.encode("utf-8")):
         raise DomainError(
             code="4010",
             message="유효하지 않은 나이스페이먼츠 Client Key 또는 Secret Key입니다.",

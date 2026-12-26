@@ -82,8 +82,9 @@ def verify_toss_webhook(
 
     expected = sign_toss_webhook(raw_body, trans_time, secret)
     candidates = [part.strip() for part in sig_header.split(",") if part.strip()]
+    expected_bytes = expected.encode("utf-8")
     for cand in candidates:
-        if hmac.compare_digest(cand, expected):
+        if hmac.compare_digest(cand.encode("utf-8"), expected_bytes):
             return VerifyResult(True, "Valid Toss v2 webhook signature.", matched_signature=cand)
 
     return VerifyResult(False, "Toss v2 HMAC-SHA256 signature mismatch.")
@@ -162,8 +163,9 @@ def verify_portone_webhook(
     except (binascii.Error, ValueError):
         return VerifyResult(False, "Invalid base64 encoding in whsec_ webhook secret.")
     candidates = [part.strip() for part in sig_header.split() if part.strip()]
+    expected_bytes = expected.encode("utf-8")
     for cand in candidates:
-        if hmac.compare_digest(cand, expected):
+        if hmac.compare_digest(cand.encode("utf-8"), expected_bytes):
             return VerifyResult(
                 True, "Valid PortOne V2 Standard Webhooks signature.", matched_signature=cand
             )
@@ -216,7 +218,10 @@ def verify_nicepay_webhook(
         return VerifyResult(False, f"Invalid amount field: {amount_raw!r}")
 
     expected = sign_nicepay_signature(tid, amount, edi_date, secret_key)
-    if hmac.compare_digest(provided_sig.lower(), expected.lower()):
+    if hmac.compare_digest(
+        provided_sig.lower().encode("utf-8"),
+        expected.lower().encode("utf-8"),
+    ):
         return VerifyResult(
             True, "Valid NicePayments v1 SHA-256 signature.", matched_signature=provided_sig
         )
