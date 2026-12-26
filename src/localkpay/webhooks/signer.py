@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import time
@@ -156,7 +157,10 @@ def verify_portone_webhook(
             f"Stale webhook timestamp: delta={abs(current - ts_int):.1f}s > {max_age_sec}s",
         )
 
-    expected = sign_portone_webhook(raw_body, webhook_id, webhook_ts, secret)
+    try:
+        expected = sign_portone_webhook(raw_body, webhook_id, webhook_ts, secret)
+    except (binascii.Error, ValueError):
+        return VerifyResult(False, "Invalid base64 encoding in whsec_ webhook secret.")
     candidates = [part.strip() for part in sig_header.split() if part.strip()]
     for cand in candidates:
         if hmac.compare_digest(cand, expected):

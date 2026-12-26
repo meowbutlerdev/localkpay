@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from typing import Any
 
@@ -449,11 +450,17 @@ class NaverPayService:
         }
 
     def _find_recurrent_by_reserve_id(
-        self, reserve_id: str
+        self, reserve_id: str, conn: sqlite3.Connection | None = None
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        rows = self._db.fetchall(
-            "SELECT * FROM billing_keys WHERE provider = 'naverpay' ORDER BY created_at ASC"
-        )
+        if conn is not None:
+            raw_rows = conn.execute(
+                "SELECT * FROM billing_keys WHERE provider = 'naverpay' ORDER BY created_at ASC"
+            ).fetchall()
+            rows = [dict(r) for r in raw_rows]
+        else:
+            rows = self._db.fetchall(
+                "SELECT * FROM billing_keys WHERE provider = 'naverpay' ORDER BY created_at ASC"
+            )
         for row in rows:
             meta = loads_json(row.get("metadata_json"))
             if meta.get("reserve_id") == reserve_id:
@@ -478,30 +485,37 @@ class NaverPayService:
 
     def handle_recurrent_checkout_action(self, reserve_id: str, action: str) -> str:
         """Process NaverPay recurrent registration mock checkout action."""
-        found = self._find_recurrent_by_reserve_id(reserve_id)
-        if found is None:
+        if action not in {"approve", "cancel", "fail"}:
             raise DomainError(
-                code="ReserveNotFound",
-                message=f"정기결제 등록 예약 ID를 찾을 수 없습니다: {reserve_id}",
-                status_code=404,
-            )
-        row, meta = found
-        if str(row["status"]).upper() != "PENDING":
-            raise DomainError(
-                code="InvalidRecurrentStatus",
-                message=(
-                    "등록 대기(PENDING) 상태에서만 처리할 수 있습니다 "
-                    f"(현재 상태: {row['status']})."
-                ),
+                code="InvalidAction",
+                message=f"지원하지 않는 action입니다: {action}",
                 status_code=400,
             )
-        return_url = validate_redirect_url(
-            str(meta.get("return_url", "/")),
-            field_name="returnUrl",
-        )
         now_ts = now_kst_iso()
 
         with self._db.transaction() as conn:
+            found = self._find_recurrent_by_reserve_id(reserve_id, conn=conn)
+            if found is None:
+                raise DomainError(
+                    code="ReserveNotFound",
+                    message=f"정기결제 등록 예약 ID를 찾을 수 없습니다: {reserve_id}",
+                    status_code=404,
+                )
+            row, meta = found
+            if str(row["status"]).upper() != "PENDING":
+                raise DomainError(
+                    code="InvalidRecurrentStatus",
+                    message=(
+                        "등록 대기(PENDING) 상태에서만 처리할 수 있습니다 "
+                        f"(현재 상태: {row['status']})."
+                    ),
+                    status_code=400,
+                )
+            return_url = validate_redirect_url(
+                str(meta.get("return_url", "/")),
+                field_name="returnUrl",
+            )
+
             if action == "approve":
                 recurrent_id = f"RE_{uuid.uuid4().hex[:18].upper()}"
                 meta["recurrent_id"] = recurrent_id
@@ -532,62 +546,55 @@ class NaverPayService:
                     return_url,
                     {"resultCode": "Fail", "resultMessage": "userCancel"},
                 )
-            if action == "fail":
-                meta["failed_at"] = now_ts
-                conn.execute(
-                    "UPDATE billing_keys SET status = 'FAILED', metadata_json = ? WHERE id = ?",
-                    (dumps_json(meta), row["id"]),
-                )
-                return append_query_params(
-                    return_url,
-                    {"resultCode": "Fail", "resultMessage": "registFailed"},
-                )
-
-        raise DomainError(
-            code="InvalidAction",
-            message=f"지원하지 않는 action입니다: {action}",
-            status_code=400,
-        )
+            meta["failed_at"] = now_ts
+            conn.execute(
+                "UPDATE billing_keys SET status = 'FAILED', metadata_json = ? WHERE id = ?",
+                (dumps_json(meta), row["id"]),
+            )
+            return append_query_params(
+                return_url,
+                {"resultCode": "Fail", "resultMessage": "registFailed"},
+            )
 
     def recurrent_regist_approval(
         self, req: NaverPayRecurrentRegistApprovalRequest
     ) -> dict[str, Any]:
         """Confirm a recurrent registration reserveId and issue/return recurrentId."""
-        found = self._find_recurrent_by_reserve_id(req.reserveId)
-        if found is None:
-            raise DomainError(
-                code="ReserveNotFound",
-                message=f"정기결제 등록 예약 ID를 찾을 수 없습니다: {req.reserveId}",
-                status_code=404,
-            )
-        row, meta = found
-        status = str(row["status"]).upper()
-        if status == "ACTIVE":
-            return {
-                "code": "Success",
-                "message": "성공",
-                "body": {
-                    "recurrentId": str(row["billing_key"]),
-                    "state": "ACTIVE",
-                    "productCode": str(meta.get("product_code") or ""),
-                    "productName": str(meta.get("product_name") or ""),
-                    "admissionYmdt": meta.get("approved_at") or row["created_at"],
-                },
-            }
-        if status != "PENDING":
-            raise DomainError(
-                code="InvalidRecurrentStatus",
-                message=f"승인 가능한 상태가 아닙니다 (현재 상태: {status}).",
-                status_code=400,
-            )
-
         now_ts = now_kst_iso()
-        recurrent_id = f"RE_{uuid.uuid4().hex[:18].upper()}"
-        meta["recurrent_id"] = recurrent_id
-        meta["approved_at"] = now_ts
-        if req.tempReceiptId:
-            meta["temp_receipt_id"] = req.tempReceiptId
         with self._db.transaction() as conn:
+            found = self._find_recurrent_by_reserve_id(req.reserveId, conn=conn)
+            if found is None:
+                raise DomainError(
+                    code="ReserveNotFound",
+                    message=f"정기결제 등록 예약 ID를 찾을 수 없습니다: {req.reserveId}",
+                    status_code=404,
+                )
+            row, meta = found
+            status = str(row["status"]).upper()
+            if status == "ACTIVE":
+                return {
+                    "code": "Success",
+                    "message": "성공",
+                    "body": {
+                        "recurrentId": str(row["billing_key"]),
+                        "state": "ACTIVE",
+                        "productCode": str(meta.get("product_code") or ""),
+                        "productName": str(meta.get("product_name") or ""),
+                        "admissionYmdt": meta.get("approved_at") or row["created_at"],
+                    },
+                }
+            if status != "PENDING":
+                raise DomainError(
+                    code="InvalidRecurrentStatus",
+                    message=f"승인 가능한 상태가 아닙니다 (현재 상태: {status}).",
+                    status_code=400,
+                )
+
+            recurrent_id = f"RE_{uuid.uuid4().hex[:18].upper()}"
+            meta["recurrent_id"] = recurrent_id
+            meta["approved_at"] = now_ts
+            if req.tempReceiptId:
+                meta["temp_receipt_id"] = req.tempReceiptId
             conn.execute(
                 """
                 UPDATE billing_keys

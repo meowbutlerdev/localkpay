@@ -741,11 +741,12 @@
           : { reason: "대시보드 부분취소", orderId: p.order_id || p.payment_key, cancelAmt: requested };
         await apiCall("POST", `/nicepay/v1/payments/${encodedKey}/cancel`, body, { Authorization: NICEPAY_AUTH });
       } else if (p.provider === "kakaopay") {
+        const cancelTaxFree = Math.min(Number(p.tax_free_amount || 0), requested);
         await apiCall("POST", "/online/v1/payment/cancel", {
           cid: p.cid || "TC0ONETIME",
           tid: p.payment_key,
           cancel_amount: requested,
-          cancel_tax_free_amount: 0,
+          cancel_tax_free_amount: cancelTaxFree,
           payload: isFull ? "대시보드 전액취소" : "대시보드 부분취소"
         }, { Authorization: KAKAO_AUTH });
       } else if (p.provider === "naverpay") {

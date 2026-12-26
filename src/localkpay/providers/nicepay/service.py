@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -104,10 +105,18 @@ class NicePayService:
                 status_code=400,
             )
 
-    def _find_billing_by_tid(self, tid: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        rows = self._db.fetchall(
-            "SELECT * FROM billing_keys WHERE provider = 'nicepay' ORDER BY created_at ASC"
-        )
+    def _find_billing_by_tid(
+        self, tid: str, conn: sqlite3.Connection | None = None
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        if conn is not None:
+            raw_rows = conn.execute(
+                "SELECT * FROM billing_keys WHERE provider = 'nicepay' ORDER BY created_at ASC"
+            ).fetchall()
+            rows = [dict(r) for r in raw_rows]
+        else:
+            rows = self._db.fetchall(
+                "SELECT * FROM billing_keys WHERE provider = 'nicepay' ORDER BY created_at ASC"
+            )
         for row in rows:
             meta = loads_json(row.get("metadata_json"))
             if meta.get("tid") == tid:
@@ -117,6 +126,11 @@ class NicePayService:
     def approve_payment(
         self, tid: str, req: NicePayApproveRequest
     ) -> dict[str, Any]:
+        self._verify_sign_data(
+            parts=[tid, str(req.amount)],
+            edi_date=req.ediDate,
+            sign_data=req.signData,
+        )
         breakdown = compute_amounts(req.amount, req.taxFreeAmt)
         now_ts = now_kst_iso()
         edi_date = req.ediDate or now_ts
@@ -256,6 +270,11 @@ class NicePayService:
     def cancel_payment(
         self, tid: str, req: NicePayCancelRequest
     ) -> dict[str, Any]:
+        self._verify_sign_data(
+            parts=[tid],
+            edi_date=req.ediDate,
+            sign_data=req.signData,
+        )
         with self._db.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM payments WHERE provider = 'nicepay' AND payment_key = ?",
@@ -415,12 +434,6 @@ class NicePayService:
             sign_data=req.signData,
         )
 
-        # Idempotent: calling /v1/subscribe/{tid}/issue again returns the initial response.
-        existing = self._find_billing_by_tid(cleaned_tid)
-        if existing is not None:
-            row, meta = existing
-            return format_nicepay_billing_issue(row, meta)
-
         now_ts = now_kst_iso()
         bid = f"BID_{uuid.uuid4().hex[:20].upper()}"
         internal_id = f"bk_{uuid.uuid4().hex[:14]}"
@@ -435,6 +448,12 @@ class NicePayService:
         }
 
         with self._db.transaction() as conn:
+            # Idempotent: calling /v1/subscribe/{tid}/issue again returns the initial response.
+            existing = self._find_billing_by_tid(cleaned_tid, conn=conn)
+            if existing is not None:
+                row, existing_meta = existing
+                return format_nicepay_billing_issue(row, existing_meta)
+
             conn.execute(
                 """
                 INSERT INTO billing_keys (

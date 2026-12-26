@@ -152,6 +152,17 @@ def evaluate_cancel(
             )
         cancel_tax_free = requested_tax_free_amount
 
+    remaining_taxable_before = balance_amount - remaining_tax_free_amount
+    if amount - cancel_tax_free > remaining_taxable_before:
+        raise DomainError(
+            code="INVALID_TAX_FREE_AMOUNT",
+            message=(
+                "과세 취소 금액이 남은 과세 가능 잔액을 초과합니다 "
+                "(면세 취소 금액을 함께 지정하세요)."
+            ),
+            status_code=400,
+        )
+
     new_balance = balance_amount - amount
     new_canceled = canceled_amount + amount
     if new_canceled > total_amount:

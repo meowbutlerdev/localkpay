@@ -443,3 +443,33 @@ async def test_historical_webhook_delivery_verified_against_created_at() -> None
         assert by_id["whd_old_ok"]["signature_verification"]["valid"] is True
         assert by_id["whd_old_stale"]["signature_verification"]["valid"] is False
         assert "Stale" in by_id["whd_old_stale"]["signature_verification"]["reason"]
+
+
+async def test_portone_verify_malformed_whsec_secret_returns_invalid(
+    client: httpx.AsyncClient,
+) -> None:
+    now_ts = str(int(datetime.now(UTC).timestamp()))
+    headers = {
+        "webhook-id": "msg_bad_sec",
+        "webhook-timestamp": now_ts,
+        "webhook-signature": "v1,dummy",
+    }
+    direct = verify_portone_webhook(
+        raw_body="{}",
+        headers=headers,
+        secret="whsec_bad",
+    )
+    assert direct.valid is False
+    assert "base64" in direct.reason.lower()
+
+    resp = await client.post(
+        "/_sandbox/webhooks/verify",
+        json={
+            "provider": "portone",
+            "secret": "whsec_bad",
+            "headers": headers,
+            "body": "{}",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["valid"] is False
