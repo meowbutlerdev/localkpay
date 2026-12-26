@@ -44,7 +44,7 @@ Focus on the 80% most-used entry points:
   - Toss v2: `Authorization: Basic base64("test_sk_localkpay:")`
   - PortOne V2 (`/payments/...`, `/billing-keys/...`, `/payment-schedules/...`, `/portone/...`): `Authorization: PortOne test_portone_secret_localkpay`
   - NicePayments v1 (`/nicepay/v1/payments/...`, `/nicepay/v1/subscribe/...`): `Authorization: Basic base64("S2_test_nicepay_client:test_nicepay_secret_localkpay")`
-  - KakaoPay v1: `Authorization: SECRET_KEY test_kakaopay_secret_localkpay`
+  - KakaoPay v1 (`/online/v1/payment/...`, `/kakaopay/...`): `Authorization: SECRET_KEY test_kakaopay_secret_localkpay`
   - NaverPay: `X-Naver-Client-Id: test_npay_client_id`, `X-Naver-Client-Secret: test_npay_client_secret`
   - Webhook HMAC secret: `whsec_dGVzdF93ZWJob29rX3NlY3JldF9sb2NhbGtwYXk=`
 - **504 Net-Cancel (망취소) Simulation:** Run `localkpay fault add --path "/v1/payments/confirm" --mode commit_then_fail --status 504 --times 1 --json`, confirm your app queries `GET /v1/payments/{key}` and calls `/cancel`, then check `localkpay inspect --provider toss --json`.

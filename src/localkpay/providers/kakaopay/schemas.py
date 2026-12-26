@@ -47,6 +47,7 @@ class KakaoOrderRequest(BaseModel):
 
 class KakaoSubscriptionRequest(BaseModel):
     cid: str = Field(..., min_length=1)
+    cid_secret: str | None = None
     sid: str = Field(..., min_length=1)
     partner_order_id: str = Field(..., min_length=1)
     partner_user_id: str = Field(..., min_length=1)
@@ -55,6 +56,14 @@ class KakaoSubscriptionRequest(BaseModel):
     total_amount: int
     tax_free_amount: int = Field(default=0, ge=0)
     vat_amount: int | None = None
+
+
+class KakaoSubscriptionManageRequest(BaseModel):
+    """Request payload for /online/v1/payment/manage/subscription/{status,inactive}."""
+
+    cid: str = Field(..., min_length=1)
+    cid_secret: str | None = None
+    sid: str = Field(..., min_length=1)
 
 
 def amount_obj(total: int, tax_free: int, vat: int) -> dict[str, int]:
