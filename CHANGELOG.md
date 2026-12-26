@@ -4,6 +4,20 @@
 
 이 문서는 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 형식을 따르며, 이 프로젝트는 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)을 준수합니다.
 
+## [1.2.0](https://github.com/meowbutlerdev/localkpay/compare/v1.1.0...v1.2.0) (2026-12-26)
+
+
+### Added
+
+* **kakaopay:** 정기결제 상태 조회·비활성화 API 추가 ([#13](https://github.com/meowbutlerdev/localkpay/issues/13)) ([f28a145](https://github.com/meowbutlerdev/localkpay/commit/f28a1458576890402d7b82197bfca404589ece45))
+* **naverpay:** 정기·반복결제(recurrent) 등록·결제·조회·해지 흐름 추가 ([#14](https://github.com/meowbutlerdev/localkpay/issues/14)) ([e027b3c](https://github.com/meowbutlerdev/localkpay/commit/e027b3c64bcc011c3bb86a83202346cafa3e9435))
+* **nicepay:** 빌키 발급·확정·승인·만료 및 가상계좌 흐름 추가 ([#12](https://github.com/meowbutlerdev/localkpay/issues/12)) ([6bf153d](https://github.com/meowbutlerdev/localkpay/commit/6bf153d4b10b9d3069d54b459a1c1999e1fec948))
+
+
+### Fixed
+
+* v1.2.0 릴리즈 전 감사 결함 수정 (취소 과세 불변식, TOCTOU, signData, Base64 검증) ([#16](https://github.com/meowbutlerdev/localkpay/issues/16)) ([e3c5b00](https://github.com/meowbutlerdev/localkpay/commit/e3c5b00bfff55838bf1e0c5e10da29bd28146ae9))
+
 ## [1.1.0](https://github.com/meowbutlerdev/localkpay/compare/v1.0.2...v1.1.0) (2026-12-24)
 
 
