@@ -59,8 +59,10 @@ def verify_naverpay_auth(
             status_code=401,
         )
     if not (
-        hmac.compare_digest(client_id, expected_id)
-        and hmac.compare_digest(client_secret, expected_secret)
+        hmac.compare_digest(client_id.encode("utf-8"), expected_id.encode("utf-8"))
+        and hmac.compare_digest(
+            client_secret.encode("utf-8"), expected_secret.encode("utf-8")
+        )
     ):
         raise DomainError(
             code="AuthenticationFailed",

@@ -460,3 +460,38 @@ async def test_naverpay_recurrent_regist_pay_list_cancel_and_expire(
     )
     assert unknown.status_code == 404
     assert unknown.json()["code"] == "RecurrentNotFound"
+
+
+def test_naverpay_recurrent_approval_concurrent_idempotency() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from localkpay.core.db import Database
+    from localkpay.providers.naverpay.schemas import (
+        NaverPayRecurrentRegistApprovalRequest,
+        NaverPayRecurrentRegistReserveRequest,
+    )
+    from localkpay.providers.naverpay.service import NaverPayService
+
+    db = Database(":memory:")
+    try:
+        svc = NaverPayService(db)
+        reserved = svc.recurrent_regist_reserve(
+            NaverPayRecurrentRegistReserveRequest(
+                productName="동시성 테스트 구독",
+                returnUrl="http://localhost:8787/cb",
+                merchantUserId="u_conc",
+            ),
+            base_url="http://localhost:8787",
+        )
+        reserve_id = reserved["body"]["reserveId"]
+        req = NaverPayRecurrentRegistApprovalRequest(reserveId=reserve_id)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(svc.recurrent_regist_approval, req) for _ in range(4)]
+            rec_ids = [f.result()["body"]["recurrentId"] for f in futs]
+        assert len(set(rec_ids)) == 1
+        rows = db.fetchall("SELECT * FROM billing_keys WHERE provider = 'naverpay'")
+        assert len(rows) == 1
+        assert rows[0]["billing_key"] == rec_ids[0]
+        assert rows[0]["status"] == "ACTIVE"
+    finally:
+        db.close()

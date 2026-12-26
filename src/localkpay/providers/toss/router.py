@@ -52,7 +52,7 @@ def verify_toss_auth(
         ) from exc
 
     expected_secret: str = request.app.state.config.toss_secret_key
-    if not hmac.compare_digest(decoded, f"{expected_secret}:"):
+    if not hmac.compare_digest(decoded.encode("utf-8"), f"{expected_secret}:".encode()):
         raise DomainError(
             code="UNAUTHORIZED_KEY",
             message="시크릿 키가 올바르지 않습니다.",

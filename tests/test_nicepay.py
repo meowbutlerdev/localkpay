@@ -549,3 +549,118 @@ async def test_nicepay_vbank_issue_deposit_cancel_and_expire(
     )
     assert q_exp.status_code == 200
     assert q_exp.json()["status"] == "expired"
+
+
+async def test_nicepay_approve_cancel_sign_data_and_concurrent_2tr_issue(
+    client: httpx.AsyncClient,
+    sandbox_config: SandboxConfig,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from localkpay.core.db import Database
+    from localkpay.providers.nicepay.schemas import NicePaySubscribeIssueRequest
+    from localkpay.providers.nicepay.service import NicePayService
+
+    tid = "NPTD_SIGN_CHECK_1"
+    edi_date = "2026-12-26T12:00:00+09:00"
+
+    # Approve with invalid signData -> 400 U312
+    bad_approve = await client.post(
+        f"/nicepay/v1/payments/{tid}",
+        headers=_nicepay_auth(),
+        json={
+            "amount": 15000,
+            "orderId": "np_sign_ord_1",
+            "ediDate": edi_date,
+            "signData": "invalid_hash",
+        },
+    )
+    assert bad_approve.status_code == 400
+    assert bad_approve.json()["resultCode"] == "U312"
+
+    # Approve with non-ASCII signData -> 400 U312 (must not 500 via TypeError)
+    non_ascii_approve = await client.post(
+        f"/nicepay/v1/payments/{tid}",
+        headers=_nicepay_auth(),
+        json={
+            "amount": 15000,
+            "orderId": "np_sign_ord_1",
+            "ediDate": edi_date,
+            "signData": "한글서명데이터",
+        },
+    )
+    assert non_ascii_approve.status_code == 400
+    assert non_ascii_approve.json()["resultCode"] == "U312"
+
+    # Non-ASCII Basic auth credentials -> 401 (must not 500 via TypeError)
+    non_ascii_auth = await client.post(
+        f"/nicepay/v1/payments/{tid}",
+        headers=_nicepay_auth(client_id="한글키", secret_key="비밀키"),
+        json={"amount": 15000},
+    )
+    assert non_ascii_auth.status_code == 401
+
+    # Approve with valid signData -> 200
+    good_approve_sig = _sign_data(
+        tid, "15000", edi_date, secret_key=sandbox_config.nicepay_secret_key
+    )
+    ok_approve = await client.post(
+        f"/nicepay/v1/payments/{tid}",
+        headers=_nicepay_auth(),
+        json={
+            "amount": 15000,
+            "orderId": "np_sign_ord_1",
+            "ediDate": edi_date,
+            "signData": good_approve_sig,
+        },
+    )
+    assert ok_approve.status_code == 200
+    assert ok_approve.json()["status"] == "paid"
+
+    # Cancel with invalid signData -> 400 U312
+    bad_cancel = await client.post(
+        f"/nicepay/v1/payments/{tid}/cancel",
+        headers=_nicepay_auth(),
+        json={
+            "reason": "서명 오류 테스트",
+            "orderId": "np_sign_ord_1",
+            "ediDate": edi_date,
+            "signData": "invalid_hash",
+        },
+    )
+    assert bad_cancel.status_code == 400
+    assert bad_cancel.json()["resultCode"] == "U312"
+
+    # Cancel with valid signData -> 200
+    good_cancel_sig = _sign_data(
+        tid, edi_date, secret_key=sandbox_config.nicepay_secret_key
+    )
+    ok_cancel = await client.post(
+        f"/nicepay/v1/payments/{tid}/cancel",
+        headers=_nicepay_auth(),
+        json={
+            "reason": "서명 정상 취소",
+            "orderId": "np_sign_ord_1",
+            "ediDate": edi_date,
+            "signData": good_cancel_sig,
+        },
+    )
+    assert ok_cancel.status_code == 200
+    assert ok_cancel.json()["status"] == "cancelled"
+
+    # Concurrent 2TR issue_billing_key for same tid produces a single idempotent BID
+    db = Database(":memory:")
+    try:
+        svc = NicePayService(db, sandbox_config)
+        req = NicePaySubscribeIssueRequest(amount=0, orderId="np_conc_ord_1")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [
+                pool.submit(svc.issue_billing_key, "NPTD_CONC_2TR_1", req)
+                for _ in range(4)
+            ]
+            bids = [f.result()["bid"] for f in futs]
+        assert len(set(bids)) == 1
+        rows = db.fetchall("SELECT * FROM billing_keys WHERE provider = 'nicepay'")
+        assert len(rows) == 1
+    finally:
+        db.close()

@@ -35,7 +35,7 @@ class KakaoCancelRequest(BaseModel):
     cid: str = Field(..., min_length=1)
     tid: str = Field(..., min_length=1)
     cancel_amount: int
-    cancel_tax_free_amount: int = Field(default=0, ge=0)
+    cancel_tax_free_amount: int | None = Field(default=None, ge=0)
     cancel_vat_amount: int | None = None
     payload: str | None = None
 

@@ -304,3 +304,61 @@ async def test_seed_kakaopay_status_mapping_and_canceled_balance_invariant(
     assert p["supplied_amount"] == 0
     assert p["vat"] == 0
     assert p["tax_free_amount"] == 0
+
+
+async def test_cancel_tax_free_invariant_and_kakaopay_tax_free_full_cancel(
+    client: httpx.AsyncClient,
+) -> None:
+    # Mixed tax payment: total=10000, tax_free=8000 -> remaining taxable=2000
+    # Canceling 5000 with tax_free=0 would cancel 5000 taxable (> 2000) -> must reject
+    with pytest.raises(DomainError) as exc_info:
+        evaluate_cancel(
+            total_amount=10000,
+            balance_amount=10000,
+            canceled_amount=0,
+            remaining_tax_free_amount=8000,
+            requested_cancel_amount=5000,
+            requested_tax_free_amount=0,
+        )
+    assert exc_info.value.code == "INVALID_TAX_FREE_AMOUNT"
+
+    # Full tax-free KakaoPay payment: omitting cancel_tax_free_amount auto-allocates
+    kakao_headers = {"Authorization": "SECRET_KEY test_kakaopay_secret_localkpay"}
+    seeded = await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "kakaopay",
+            "amount": 10000,
+            "tax_free_amount": 10000,
+            "order_id": "kp_tf_1",
+            "status": "DONE",
+        },
+    )
+    assert seeded.status_code == 200
+    tid = seeded.json()["payment_key"]
+
+    # Explicit cancel_tax_free_amount=0 on 100% tax-free payment -> rejected (400)
+    bad = await client.post(
+        "/online/v1/payment/cancel",
+        headers=kakao_headers,
+        json={
+            "cid": "TC0ONETIME",
+            "tid": tid,
+            "cancel_amount": 10000,
+            "cancel_tax_free_amount": 0,
+        },
+    )
+    assert bad.status_code == 400
+
+    # Omitting cancel_tax_free_amount -> succeeds and maintains balance == tax_free == 0
+    ok = await client.post(
+        "/online/v1/payment/cancel",
+        headers=kakao_headers,
+        json={"cid": "TC0ONETIME", "tid": tid, "cancel_amount": 10000},
+    )
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["status"] == "CANCEL_PAYMENT"
+    assert body["cancel_available_amount"]["total"] == 0
+    assert body["cancel_available_amount"]["tax_free"] == 0
+    assert body["approved_cancel_amount"]["tax_free"] == 10000
