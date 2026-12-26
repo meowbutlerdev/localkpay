@@ -18,6 +18,7 @@ from localkpay.providers.kakaopay.schemas import (
     KakaoCancelRequest,
     KakaoOrderRequest,
     KakaoReadyRequest,
+    KakaoSubscriptionManageRequest,
     KakaoSubscriptionRequest,
     amount_obj,
     append_query_param,
@@ -217,8 +218,17 @@ class KakaoPayService:
             now_ts = now_kst_iso()
             aid = f"A{uuid.uuid4().hex[:19].upper()}"
             sid: str | None = None
-            if req.cid == "TCSUBSCRIP":
+            if req.cid in {"TCSUBSCRIP", "TCSEQUENCE"}:
                 sid = f"S{uuid.uuid4().hex[:19].upper()}"
+                sid_meta = {
+                    "cid": req.cid,
+                    "tid": req.tid,
+                    "item_name": payment.get("item_name") or "",
+                    "payment_method_type": str(payment.get("method") or "MONEY"),
+                    "last_approved_at": now_ts,
+                    "inactivated_at": None,
+                    "use_point_status": "INACTIVE",
+                }
                 conn.execute(
                     """
                     INSERT INTO billing_keys (
@@ -230,7 +240,7 @@ class KakaoPayService:
                         f"ksid_{uuid.uuid4().hex[:14]}",
                         sid,
                         req.partner_user_id,
-                        dumps_json({"cid": req.cid, "tid": req.tid}),
+                        dumps_json(sid_meta),
                         now_ts,
                     ),
                 )
@@ -420,23 +430,6 @@ class KakaoPayService:
         }
 
     def subscription(self, req: KakaoSubscriptionRequest) -> dict[str, Any]:
-        bk = self._db.fetchone(
-            "SELECT * FROM billing_keys WHERE provider = 'kakaopay' AND billing_key = ?",
-            (req.sid,),
-        )
-        if bk is None:
-            raise DomainError(
-                code="INVALID_SID",
-                message=f"등록되지 않은 정기결제 SID입니다: {req.sid}",
-                status_code=404,
-            )
-        if bk.get("customer_key") and bk["customer_key"] != req.partner_user_id:
-            raise DomainError(
-                code="INVALID_PARTNER_USER_ID",
-                message="SID 소유자(partner_user_id)가 일치하지 않습니다.",
-                status_code=400,
-            )
-
         breakdown = compute_amounts(req.total_amount, req.tax_free_amount)
         internal_id = f"pay_{uuid.uuid4().hex[:16]}"
         tid = f"T{uuid.uuid4().hex[:19].upper()}"
@@ -451,6 +444,37 @@ class KakaoPayService:
         }
 
         with self._db.transaction() as conn:
+            bk_row = conn.execute(
+                "SELECT * FROM billing_keys WHERE provider = 'kakaopay' AND billing_key = ?",
+                (req.sid,),
+            ).fetchone()
+            if bk_row is None:
+                raise DomainError(
+                    code="INVALID_SID",
+                    message=f"등록되지 않은 정기결제 SID입니다: {req.sid}",
+                    status_code=404,
+                )
+            bk = dict(bk_row)
+            bk_meta = loads_json(bk.get("metadata_json"))
+            if bk_meta.get("cid") and bk_meta["cid"] != req.cid:
+                raise DomainError(
+                    code="INVALID_CID",
+                    message="요청한 cid가 SID 발급 시점의 cid와 일치하지 않습니다.",
+                    status_code=400,
+                )
+            if str(bk["status"]).upper() != "ACTIVE":
+                raise DomainError(
+                    code="INACTIVE_SID",
+                    message="비활성화된 정기결제 SID로는 결제할 수 없습니다.",
+                    status_code=400,
+                )
+            if bk.get("customer_key") and bk["customer_key"] != req.partner_user_id:
+                raise DomainError(
+                    code="INVALID_PARTNER_USER_ID",
+                    message="SID 소유자(partner_user_id)가 일치하지 않습니다.",
+                    status_code=400,
+                )
+
             insert_payment(
                 conn,
                 internal_id=internal_id,
@@ -471,6 +495,13 @@ class KakaoPayService:
                 updated_at=now_ts,
                 approved_at=now_ts,
             )
+            bk_meta["last_approved_at"] = now_ts
+            bk_meta["item_name"] = req.item_name
+            bk_meta["payment_method_type"] = "CARD"
+            conn.execute(
+                "UPDATE billing_keys SET metadata_json = ? WHERE id = ?",
+                (dumps_json(bk_meta), bk["id"]),
+            )
 
         return {
             "aid": aid,
@@ -487,4 +518,79 @@ class KakaoPayService:
             "quantity": req.quantity,
             "created_at": now_ts,
             "approved_at": now_ts,
+        }
+
+    def subscription_status(self, req: KakaoSubscriptionManageRequest) -> dict[str, Any]:
+        """Query KakaoPay subscription SID status without mutating state."""
+        bk = self._db.fetchone(
+            "SELECT * FROM billing_keys WHERE provider = 'kakaopay' AND billing_key = ?",
+            (req.sid,),
+        )
+        if bk is None:
+            raise DomainError(
+                code="INVALID_SID",
+                message=f"등록되지 않은 정기결제 SID입니다: {req.sid}",
+                status_code=404,
+            )
+        meta = loads_json(bk.get("metadata_json"))
+        if meta.get("cid") and meta["cid"] != req.cid:
+            raise DomainError(
+                code="INVALID_CID",
+                message="요청한 cid가 SID 발급 시점의 cid와 일치하지 않습니다.",
+                status_code=400,
+            )
+        status = str(bk["status"]).upper()
+        return {
+            "available": status == "ACTIVE",
+            "cid": str(meta.get("cid") or req.cid),
+            "sid": str(bk["billing_key"]),
+            "status": status,
+            "payment_method_type": str(meta.get("payment_method_type") or "MONEY"),
+            "item_name": str(meta.get("item_name") or ""),
+            "created_at": bk["created_at"],
+            "last_approved_at": meta.get("last_approved_at"),
+            "inactivated_at": meta.get("inactivated_at"),
+            "use_point_status": str(meta.get("use_point_status") or "INACTIVE"),
+        }
+
+    def subscription_inactive(self, req: KakaoSubscriptionManageRequest) -> dict[str, Any]:
+        """Deactivate a KakaoPay subscription SID so future charges are rejected."""
+        now_ts = now_kst_iso()
+        with self._db.transaction() as conn:
+            bk_row = conn.execute(
+                "SELECT * FROM billing_keys WHERE provider = 'kakaopay' AND billing_key = ?",
+                (req.sid,),
+            ).fetchone()
+            if bk_row is None:
+                raise DomainError(
+                    code="INVALID_SID",
+                    message=f"등록되지 않은 정기결제 SID입니다: {req.sid}",
+                    status_code=404,
+                )
+            bk = dict(bk_row)
+            meta = loads_json(bk.get("metadata_json"))
+            if meta.get("cid") and meta["cid"] != req.cid:
+                raise DomainError(
+                    code="INVALID_CID",
+                    message="요청한 cid가 SID 발급 시점의 cid와 일치하지 않습니다.",
+                    status_code=400,
+                )
+            if str(bk["status"]).upper() != "ACTIVE":
+                raise DomainError(
+                    code="ALREADY_INACTIVE_SID",
+                    message="이미 비활성화된 정기결제 SID입니다.",
+                    status_code=400,
+                )
+            meta["inactivated_at"] = now_ts
+            conn.execute(
+                "UPDATE billing_keys SET status = 'INACTIVE', metadata_json = ? WHERE id = ?",
+                (dumps_json(meta), bk["id"]),
+            )
+        return {
+            "cid": str(meta.get("cid") or req.cid),
+            "sid": str(bk["billing_key"]),
+            "status": "INACTIVE",
+            "created_at": bk["created_at"],
+            "last_approved_at": meta.get("last_approved_at"),
+            "inactivated_at": now_ts,
         }

@@ -273,3 +273,126 @@ async def test_kakaopay_mock_checkout_blocks_invalid_redirect_and_non_ready_acti
         f"/_mock/kakaopay/checkout/{tid}?action=cancel", follow_redirects=False
     )
     assert replay_chk.status_code == 400
+
+
+async def test_kakaopay_subscription_status_inactive_and_guard(
+    client: httpx.AsyncClient,
+) -> None:
+    # 1. Issue SID via TCSUBSCRIP ready -> checkout -> approve
+    ready_r = await client.post(
+        "/online/v1/payment/ready",
+        headers=_kakao_auth(),
+        json={
+            "cid": "TCSUBSCRIP",
+            "partner_order_id": "sub_mgr_1",
+            "partner_user_id": "sub_mgr_user",
+            "item_name": "음악정기결제",
+            "quantity": 1,
+            "total_amount": 9900,
+            "tax_free_amount": 0,
+            "approval_url": "http://localhost:8787/cb/approve",
+            "cancel_url": "http://localhost:8787/cb/cancel",
+            "fail_url": "http://localhost:8787/cb/fail",
+        },
+    )
+    tid = ready_r.json()["tid"]
+    redir = await client.get(
+        f"/_mock/kakaopay/checkout/{tid}?action=approve", follow_redirects=False
+    )
+    pg_token = parse_qs(urlparse(redir.headers["location"]).query)["pg_token"][0]
+    approve_r = await client.post(
+        "/online/v1/payment/approve",
+        headers=_kakao_auth(),
+        json={
+            "cid": "TCSUBSCRIP",
+            "tid": tid,
+            "partner_order_id": "sub_mgr_1",
+            "partner_user_id": "sub_mgr_user",
+            "pg_token": pg_token,
+        },
+    )
+    assert approve_r.status_code == 200
+    sid = approve_r.json()["sid"]
+
+    # 2. Check active status
+    st1 = await client.post(
+        "/online/v1/payment/manage/subscription/status",
+        headers=_kakao_auth(),
+        json={"cid": "TCSUBSCRIP", "sid": sid},
+    )
+    assert st1.status_code == 200
+    st1_body = st1.json()
+    assert st1_body["available"] is True
+    assert st1_body["status"] == "ACTIVE"
+    assert st1_body["cid"] == "TCSUBSCRIP"
+    assert st1_body["sid"] == sid
+    assert st1_body["item_name"] == "음악정기결제"
+    assert st1_body["inactivated_at"] is None
+    assert st1_body["last_approved_at"] is not None
+
+    # Mismatched CID rejected (INVALID_CID)
+    bad_cid = await client.post(
+        "/online/v1/payment/manage/subscription/status",
+        headers=_kakao_auth(),
+        json={"cid": "TC0ONETIME", "sid": sid},
+    )
+    assert bad_cid.status_code == 400
+    assert bad_cid.json()["extras"]["method_result_code"] == "INVALID_CID"
+
+    # 3. Deactivate SID via /kakaopay prefix alias
+    inact = await client.post(
+        "/kakaopay/online/v1/payment/manage/subscription/inactive",
+        headers=_kakao_auth(),
+        json={"cid": "TCSUBSCRIP", "sid": sid},
+    )
+    assert inact.status_code == 200
+    inact_body = inact.json()
+    assert inact_body["status"] == "INACTIVE"
+    assert inact_body["sid"] == sid
+    assert inact_body["inactivated_at"] is not None
+
+    # 4. Re-checking status shows available=False & INACTIVE
+    st2 = await client.post(
+        "/kakaopay/online/v1/payment/manage/subscription/status",
+        headers=_kakao_auth(),
+        json={"cid": "TCSUBSCRIP", "sid": sid},
+    )
+    assert st2.status_code == 200
+    assert st2.json()["available"] is False
+    assert st2.json()["status"] == "INACTIVE"
+    assert st2.json()["inactivated_at"] == inact_body["inactivated_at"]
+
+    # 5. Subsequent subscription charge and re-deactivation are blocked
+    blocked_pay = await client.post(
+        "/online/v1/payment/subscription",
+        headers=_kakao_auth(),
+        json={
+            "cid": "TCSUBSCRIP",
+            "sid": sid,
+            "partner_order_id": "sub_mgr_2",
+            "partner_user_id": "sub_mgr_user",
+            "item_name": "음악정기결제 2회차",
+            "quantity": 1,
+            "total_amount": 9900,
+            "tax_free_amount": 0,
+        },
+    )
+    assert blocked_pay.status_code == 400
+    assert blocked_pay.json()["extras"]["method_result_code"] == "INACTIVE_SID"
+
+    again_inact = await client.post(
+        "/online/v1/payment/manage/subscription/inactive",
+        headers=_kakao_auth(),
+        json={"cid": "TCSUBSCRIP", "sid": sid},
+    )
+    assert again_inact.status_code == 400
+    assert again_inact.json()["extras"]["method_result_code"] == "ALREADY_INACTIVE_SID"
+
+    # Unknown SID -> 404 / INVALID_SID
+    unknown = await client.post(
+        "/online/v1/payment/manage/subscription/status",
+        headers=_kakao_auth(),
+        json={"cid": "TCSUBSCRIP", "sid": "S0000000000000000000"},
+    )
+    assert unknown.status_code == 404
+    assert unknown.json()["extras"]["method_result_code"] == "INVALID_SID"
