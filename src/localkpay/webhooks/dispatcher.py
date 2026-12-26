@@ -77,6 +77,10 @@ class WebhookDispatcher:
                 str(payment["status"]).lower() == "ready"
             ):
                 new_status = "cancelled"
+            elif event_lower in {"payment.expired", "deposit.expired"} and (
+                str(payment["status"]).lower() == "ready"
+            ):
+                new_status = "expired"
 
         if new_status is None:
             return payment
@@ -237,12 +241,15 @@ class WebhookDispatcher:
                 ("NICEPAY_PAID", {**formatted, "status": "paid"}),
             ]
         event_lower = event.lower()
-        if event_lower == "payment.canceled":
+        if event_lower in {"payment.canceled", "deposit.canceled"}:
             formatted["status"] = "cancelled"
             ev_name = "NICEPAY_CANCELLED"
         elif event_lower == "payment.partial_canceled":
             formatted["status"] = "partialCancelled"
             ev_name = "NICEPAY_PARTIAL_CANCELLED"
+        elif event_lower in {"payment.expired", "deposit.expired"}:
+            formatted["status"] = "expired"
+            ev_name = "NICEPAY_EXPIRED"
         else:
             formatted["status"] = "paid"
             ev_name = "NICEPAY_PAID"

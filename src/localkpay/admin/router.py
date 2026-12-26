@@ -14,6 +14,7 @@ from localkpay.chaos.models import FaultRule, FaultRuleCreate
 from localkpay.core.db import Database, loads_json, now_kst_iso, now_utc_iso
 from localkpay.core.models import ProviderName, compute_amounts
 from localkpay.core.repository import fetch_cancels_for_payment, insert_payment
+from localkpay.providers.nicepay.service import build_nicepay_vbank_info
 from localkpay.webhooks.signer import (
     verify_nicepay_webhook,
     verify_portone_webhook,
@@ -219,6 +220,9 @@ def seed_payment(payload: SeedRequest, request: Request) -> dict[str, Any]:
             "settlementStatus": "INCOMPLETED",
             "secret": secret,
         }
+    if payload.provider == "nicepay" and payload.method.lower() == "vbank":
+        metadata["vbank"] = build_nicepay_vbank_info()
+        metadata["vbank_issued"] = True
 
     is_full_canceled_seed = status in {"CANCELED", "CANCELLED", "cancelled", "CANCEL_PAYMENT"}
     effective_balance = 0 if is_full_canceled_seed else breakdown.balance_amount
