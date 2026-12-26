@@ -45,6 +45,60 @@ class NaverPayHistoryRequest(BaseModel):
     paymentId: str = Field(..., min_length=1)
 
 
+class NaverPayRecurrentRegistReserveRequest(BaseModel):
+    """Request payload for POST /payments/recurrent/regist/v1/reserve."""
+
+    actionType: str = Field(default="NEW")
+    productCode: str = Field(default="PROD_SUB", min_length=1)
+    productName: str = Field(..., min_length=1)
+    totalPayAmount: int = Field(default=0, ge=0)
+    returnUrl: str = Field(..., min_length=1)
+    merchantUserId: str | None = None
+    merchantPayId: str | None = None
+
+
+class NaverPayRecurrentRegistApprovalRequest(BaseModel):
+    """Request payload for POST /payments/recurrent/regist/v1/approval."""
+
+    reserveId: str = Field(..., min_length=1)
+    tempReceiptId: str | None = None
+
+
+class NaverPayRecurrentPayReserveRequest(BaseModel):
+    """Request payload for POST /payments/recurrent/pay/v3/reserve."""
+
+    recurrentId: str = Field(..., min_length=1)
+    totalPayAmount: int
+    taxScopeAmount: int = Field(default=0, ge=0)
+    taxExScopeAmount: int = Field(default=0, ge=0)
+    productName: str = Field(..., min_length=1)
+    merchantPayId: str = Field(..., min_length=1)
+    merchantUserId: str | None = None
+    productCount: int = Field(default=1, ge=1)
+
+
+class NaverPayRecurrentPayApprovalRequest(BaseModel):
+    """Request payload for POST /payments/recurrent/pay/v3/approval."""
+
+    recurrentId: str = Field(..., min_length=1)
+    paymentId: str = Field(..., min_length=1)
+
+
+class NaverPayRecurrentListRequest(BaseModel):
+    """Request payload for POST /payments/recurrent/v1/list."""
+
+    recurrentId: str | None = None
+    state: str | None = None
+
+
+class NaverPayRecurrentExpireRequest(BaseModel):
+    """Request payload for POST /payments/recurrent/expire/v1/request."""
+
+    recurrentId: str = Field(..., min_length=1)
+    expireRequester: str = Field(default="2")
+    expireReason: str = Field(default="사용자 해지", min_length=1)
+
+
 def append_query_params(url: str, params: dict[str, str]) -> str:
     """Safely append one or more URL-encoded query parameters, preserving fragment."""
     parts = urlsplit(url)

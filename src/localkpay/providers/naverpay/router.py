@@ -14,6 +14,12 @@ from localkpay.providers.naverpay.schemas import (
     NaverPayApplyRequest,
     NaverPayCancelRequest,
     NaverPayHistoryRequest,
+    NaverPayRecurrentExpireRequest,
+    NaverPayRecurrentListRequest,
+    NaverPayRecurrentPayApprovalRequest,
+    NaverPayRecurrentPayReserveRequest,
+    NaverPayRecurrentRegistApprovalRequest,
+    NaverPayRecurrentRegistReserveRequest,
     NaverPayReserveRequest,
     render_naverpay_checkout_html,
 )
@@ -106,11 +112,58 @@ def build_naverpay_router(prefix: str = "") -> APIRouter:
     ) -> dict[str, Any]:
         return svc.list_history(payload)
 
+    @router.post("/payments/recurrent/regist/v1/reserve")
+    def recurrent_regist_reserve(
+        payload: NaverPayRecurrentRegistReserveRequest,
+        request: Request,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        base_url = str(request.base_url).rstrip("/")
+        chain_id = request.headers.get("X-NaverPay-Chain-Id")
+        return svc.recurrent_regist_reserve(payload, base_url=base_url, chain_id=chain_id)
+
+    @router.post("/payments/recurrent/regist/v1/approval")
+    def recurrent_regist_approval(
+        payload: NaverPayRecurrentRegistApprovalRequest,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.recurrent_regist_approval(payload)
+
+    @router.post("/payments/recurrent/pay/v3/reserve")
+    def recurrent_pay_reserve(
+        payload: NaverPayRecurrentPayReserveRequest,
+        request: Request,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        chain_id = request.headers.get("X-NaverPay-Chain-Id")
+        return svc.recurrent_pay_reserve(payload, chain_id=chain_id)
+
+    @router.post("/payments/recurrent/pay/v3/approval")
+    def recurrent_pay_approval(
+        payload: NaverPayRecurrentPayApprovalRequest,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.recurrent_pay_approval(payload)
+
+    @router.post("/payments/recurrent/v1/list")
+    def recurrent_list(
+        payload: NaverPayRecurrentListRequest,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.recurrent_list(payload)
+
+    @router.post("/payments/recurrent/expire/v1/request")
+    def recurrent_expire(
+        payload: NaverPayRecurrentExpireRequest,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.recurrent_expire(payload)
+
     return router
 
 
 def build_naverpay_mock_checkout_router() -> APIRouter:
-    """Build unauthenticated mock checkout router at /_mock/naverpay/checkout/{reserveId}."""
+    """Build unauthenticated mock checkout router for NaverPay one-time and recurrent flows."""
     router = APIRouter(tags=["naverpay-mock-checkout"])
 
     @router.get("/_mock/naverpay/checkout/{reserve_id}", response_model=None)
@@ -127,6 +180,23 @@ def build_naverpay_mock_checkout_router() -> APIRouter:
             reserve_id=reserve_id,
             product_name=str(payment.get("item_name") or ""),
             total_pay_amount=int(payment["total_amount"]),
+        )
+        return HTMLResponse(content=html, status_code=200)
+
+    @router.get("/_mock/naverpay/recurrent/{reserve_id}", response_model=None)
+    def mock_recurrent_checkout(
+        reserve_id: str,
+        action: str | None = None,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> Response:
+        if action:
+            redirect_url = svc.handle_recurrent_checkout_action(reserve_id, action)
+            return RedirectResponse(url=redirect_url, status_code=302)
+        info = svc.get_recurrent_checkout_info(reserve_id)
+        html = render_naverpay_checkout_html(
+            reserve_id=reserve_id,
+            product_name=str(info["product_name"]),
+            total_pay_amount=int(info["total_pay_amount"]),
         )
         return HTMLResponse(content=html, status_code=200)
 

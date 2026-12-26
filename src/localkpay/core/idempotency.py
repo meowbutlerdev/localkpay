@@ -47,7 +47,9 @@ def infer_provider_and_endpoint(path: str) -> tuple[str, str]:
         return "toss", path
     if path.startswith("/naverpay/"):
         return "naverpay", path[len("/naverpay") :]
-    if path.startswith(("/payments/v1/", "/payments/v2/", "/payments/v2.2/")):
+    if path.startswith(
+        ("/payments/v1/", "/payments/v2/", "/payments/v2.2/", "/payments/recurrent/")
+    ):
         return "naverpay", path
     if path.startswith("/portone/"):
         return "portone", path[len("/portone") :]
