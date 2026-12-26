@@ -15,6 +15,7 @@ from localkpay.providers.kakaopay.schemas import (
     KakaoCancelRequest,
     KakaoOrderRequest,
     KakaoReadyRequest,
+    KakaoSubscriptionManageRequest,
     KakaoSubscriptionRequest,
     render_checkout_html,
 )
@@ -119,6 +120,20 @@ def build_kakaopay_router(prefix: str = "") -> APIRouter:
         svc: KakaoPayService = Depends(_get_service),
     ) -> dict[str, Any]:
         return svc.subscription(payload)
+
+    @router.post("/online/v1/payment/manage/subscription/status")
+    def subscription_status(
+        payload: KakaoSubscriptionManageRequest,
+        svc: KakaoPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.subscription_status(payload)
+
+    @router.post("/online/v1/payment/manage/subscription/inactive")
+    def subscription_inactive(
+        payload: KakaoSubscriptionManageRequest,
+        svc: KakaoPayService = Depends(_get_service),
+    ) -> dict[str, Any]:
+        return svc.subscription_inactive(payload)
 
     return router
 

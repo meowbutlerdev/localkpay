@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 from typing import TYPE_CHECKING
 
 import httpx
@@ -21,6 +22,10 @@ def _nicepay_auth(
 ) -> dict[str, str]:
     token = base64.b64encode(f"{client_id}:{secret_key}".encode()).decode("ascii")
     return {"Authorization": f"Basic {token}"}
+
+
+def _sign_data(*parts: str, secret_key: str = "test_nicepay_secret_localkpay") -> str:
+    return hashlib.sha256("".join([*parts, secret_key]).encode("utf-8")).hexdigest()
 
 
 async def test_nicepay_auth_validation(client: httpx.AsyncClient) -> None:
@@ -213,3 +218,334 @@ async def test_nicepay_webhook_trigger_updates_db_status_from_ready_to_paid(
     assert q.status_code == 200
     assert q.json()["status"] == "paid"
     assert q.json()["paidAt"] is not None
+
+
+async def test_nicepay_subscribe_regist_pay_cancel_and_expire(
+    client: httpx.AsyncClient,
+    sandbox_config: SandboxConfig,
+) -> None:
+    # 1. Register billing key via key-in /v1/subscribe/regist
+    reg = await client.post(
+        "/nicepay/v1/subscribe/regist",
+        headers=_nicepay_auth(),
+        json={
+            "orderId": "np_reg_ord_1",
+            "cardNo": "5361123456781234",
+            "mallUserId": "user-1234",
+            "buyerName": "홍길동",
+        },
+    )
+    assert reg.status_code == 200
+    reg_body = reg.json()
+    assert reg_body["resultCode"] == "0000"
+    assert reg_body["status"] == "issued"
+    assert reg_body["mallUserId"] == "user-1234"
+    bid = reg_body["bid"]
+    assert bid.startswith("BID_")
+
+    # 2. Charge billing key with Idempotency-Key + signData verification
+    edi_date = "2026-12-26T10:30:00+09:00"
+    good_sign = _sign_data(
+        "np_sub_pay_1",
+        bid,
+        edi_date,
+        secret_key=sandbox_config.nicepay_secret_key,
+    )
+    pay_headers = {**_nicepay_auth(), "Idempotency-Key": "nice-sub-idem-1"}
+    pay_payload = {
+        "orderId": "np_sub_pay_1",
+        "amount": 9900,
+        "goodsName": "월간 프로 구독",
+        "cardQuota": 0,
+        "useShopInterest": False,
+        "buyerName": "홍길동",
+        "mallReserved": "plan=pro",
+        "ediDate": edi_date,
+        "signData": good_sign,
+    }
+    pay = await client.post(
+        f"/nicepay/v1/subscribe/{bid}/payments",
+        headers=pay_headers,
+        json=pay_payload,
+    )
+    assert pay.status_code == 200
+    pay_body = pay.json()
+    assert pay_body["resultCode"] == "0000"
+    assert pay_body["status"] == "paid"
+    assert pay_body["amount"] == 9900
+    assert pay_body["card"]["cardNum"] == "536112******1234"
+    assert pay_body["mallReserved"] == "plan=pro"
+    assert pay_body["signature"] == sign_nicepay_signature(
+        pay_body["tid"], 9900, edi_date, sandbox_config.nicepay_secret_key
+    )
+
+    # Idempotency replay & conflict
+    replay = await client.post(
+        f"/nicepay/v1/subscribe/{bid}/payments",
+        headers=pay_headers,
+        json=pay_payload,
+    )
+    assert replay.status_code == 200
+    assert replay.headers.get("X-Idempotency-Replayed") == "true"
+
+    conflict = await client.post(
+        f"/nicepay/v1/subscribe/{bid}/payments",
+        headers=pay_headers,
+        json={**pay_payload, "amount": 10900},
+    )
+    assert conflict.status_code == 409
+
+    # Duplicate orderId without idempotency key -> rejected (2201)
+    dup = await client.post(
+        f"/nicepay/v1/subscribe/{bid}/payments",
+        headers=_nicepay_auth(),
+        json={
+            "orderId": "np_sub_pay_1",
+            "amount": 9900,
+            "goodsName": "월간 프로 구독",
+        },
+    )
+    assert dup.status_code == 400
+    assert dup.json()["resultCode"] == "2201"
+
+    # Bad signData -> U312
+    bad_sig = await client.post(
+        f"/nicepay/v1/subscribe/{bid}/payments",
+        headers=_nicepay_auth(),
+        json={
+            "orderId": "np_sub_pay_2",
+            "amount": 9900,
+            "goodsName": "월간 프로 구독",
+            "ediDate": edi_date,
+            "signData": "deadbeef",
+        },
+    )
+    assert bad_sig.status_code == 400
+    assert bad_sig.json()["resultCode"] == "U312"
+
+    # Partial cancel of billing payment works seamlessly
+    part_cancel = await client.post(
+        f"/nicepay/v1/payments/{pay_body['tid']}/cancel",
+        headers=_nicepay_auth(),
+        json={"reason": "구독 일할 환불", "orderId": "np_sub_pay_1", "cancelAmt": 3300},
+    )
+    assert part_cancel.status_code == 200
+    assert part_cancel.json()["status"] == "partialCancelled"
+    assert part_cancel.json()["balanceAmt"] == 6600
+
+    # 3. Expire billing key
+    exp = await client.post(
+        f"/nicepay/v1/subscribe/{bid}/expire",
+        headers=_nicepay_auth(),
+        json={"orderId": "np_exp_ord_1"},
+    )
+    assert exp.status_code == 200
+    exp_body = exp.json()
+    assert exp_body["resultCode"] == "0000"
+    assert exp_body["bid"] == bid
+    assert exp_body["orderId"] == "np_exp_ord_1"
+
+    # Charging or expiring again after expiration -> 2302
+    after_exp = await client.post(
+        f"/nicepay/v1/subscribe/{bid}/payments",
+        headers=_nicepay_auth(),
+        json={"orderId": "np_sub_pay_3", "amount": 9900, "goodsName": "재결제"},
+    )
+    assert after_exp.status_code == 400
+    assert after_exp.json()["resultCode"] == "2302"
+
+    exp_again = await client.post(
+        f"/nicepay/v1/subscribe/{bid}/expire",
+        headers=_nicepay_auth(),
+        json={"orderId": "np_exp_ord_2"},
+    )
+    assert exp_again.status_code == 400
+    assert exp_again.json()["resultCode"] == "2302"
+
+    # Unknown BID -> 404 / 2301
+    unknown = await client.post(
+        "/nicepay/v1/subscribe/BID_DOES_NOT_EXIST/payments",
+        headers=_nicepay_auth(),
+        json={"orderId": "np_sub_unknown", "amount": 1000, "goodsName": "테스트"},
+    )
+    assert unknown.status_code == 404
+    assert unknown.json()["resultCode"] == "2301"
+
+
+async def test_nicepay_subscribe_2tr_issue_and_lookup(
+    client: httpx.AsyncClient,
+    sandbox_config: SandboxConfig,
+) -> None:
+    auth_tid = "NPTD_2TR_BILL_0001"
+    edi_date = "2026-12-26T10:35:00+09:00"
+
+    # Lookup before issue -> 404 / U162
+    before = await client.get(
+        f"/nicepay/v1/subscribe/{auth_tid}/issue",
+        headers=_nicepay_auth(),
+    )
+    assert before.status_code == 404
+    assert before.json()["resultCode"] == "U162"
+
+    # Non-zero amount -> 400 / U502
+    bad_amt = await client.post(
+        f"/nicepay/v1/subscribe/{auth_tid}/issue",
+        headers=_nicepay_auth(),
+        json={"amount": 1000, "ediDate": edi_date},
+    )
+    assert bad_amt.status_code == 400
+    assert bad_amt.json()["resultCode"] == "U502"
+
+    # Issue with valid signData
+    sig = _sign_data(
+        auth_tid,
+        "0",
+        edi_date,
+        secret_key=sandbox_config.nicepay_secret_key,
+    )
+    issued = await client.post(
+        f"/nicepay/v1/subscribe/{auth_tid}/issue",
+        headers=_nicepay_auth(),
+        json={
+            "amount": 0,
+            "orderId": "np_2tr_ord_1",
+            "mallUserId": "user-2tr",
+            "ediDate": edi_date,
+            "signData": sig,
+        },
+    )
+    assert issued.status_code == 200
+    body = issued.json()
+    assert body["resultCode"] == "0000"
+    assert body["tid"] == auth_tid
+    assert body["status"] == "issued"
+    bid = body["bid"]
+
+    # Idempotent retry with same tid returns identical bid
+    retry = await client.post(
+        f"/nicepay/v1/subscribe/{auth_tid}/issue",
+        headers=_nicepay_auth(),
+        json={"amount": 0, "ediDate": edi_date, "signData": sig},
+    )
+    assert retry.status_code == 200
+    assert retry.json()["bid"] == bid
+
+    # GET lookup returns identical bid
+    lookup = await client.get(
+        f"/nicepay/v1/subscribe/{auth_tid}/issue",
+        headers=_nicepay_auth(),
+    )
+    assert lookup.status_code == 200
+    assert lookup.json()["bid"] == bid
+
+
+async def test_nicepay_vbank_issue_deposit_cancel_and_expire(
+    client: httpx.AsyncClient,
+) -> None:
+    tid = "NPTD_VBANK_0001"
+
+    # 1. Approve with payMethod=vbank -> issues virtual account in 'ready' state
+    r1 = await client.post(
+        f"/nicepay/v1/payments/{tid}",
+        headers=_nicepay_auth(),
+        json={
+            "amount": 25000,
+            "orderId": "np_vbank_ord_1",
+            "goodsName": "가상계좌 주문",
+            "payMethod": "vbank",
+            "vbankCode": "004",
+            "vbankHolder": "김나이스",
+        },
+    )
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["status"] == "ready"
+    assert b1["payMethod"] == "vbank"
+    assert b1["paidAt"] is None
+    assert b1["vbank"]["vbankCode"] == "004"
+    assert b1["vbank"]["vbankName"] == "KB국민은행"
+    assert b1["vbank"]["vbankHolder"] == "김나이스"
+    assert b1["vbank"]["vbankNumber"]
+
+    # Duplicate vbank approve rejected (2201)
+    dup = await client.post(
+        f"/nicepay/v1/payments/{tid}",
+        headers=_nicepay_auth(),
+        json={"amount": 25000, "orderId": "np_vbank_ord_1", "payMethod": "vbank"},
+    )
+    assert dup.status_code == 400
+    assert dup.json()["resultCode"] == "2201"
+
+    # Cannot cancel before deposit (2011)
+    early_cancel = await client.post(
+        f"/nicepay/v1/payments/{tid}/cancel",
+        headers=_nicepay_auth(),
+        json={"reason": "입금 전 취소 시도", "orderId": "np_vbank_ord_1"},
+    )
+    assert early_cancel.status_code == 400
+    assert early_cancel.json()["resultCode"] == "2011"
+
+    # 2. Trigger deposit.done -> transitions ready -> paid
+    await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "nicepay",
+            "event": "deposit.done",
+            "id": tid,
+            "url": "http://localhost:3000/hook",
+        },
+    )
+    q_paid = await client.get(f"/nicepay/v1/payments/{tid}", headers=_nicepay_auth())
+    assert q_paid.status_code == 200
+    assert q_paid.json()["status"] == "paid"
+    assert q_paid.json()["paidAt"] is not None
+
+    # 3. Cancel with refund account details after deposit
+    refund = await client.post(
+        f"/nicepay/v1/payments/{tid}/cancel",
+        headers=_nicepay_auth(),
+        json={
+            "reason": "가상계좌 환불",
+            "orderId": "np_vbank_ord_1",
+            "refundAccount": "110123456789",
+            "refundBankCode": "088",
+            "refundHolder": "김나이스",
+        },
+    )
+    assert refund.status_code == 200
+    assert refund.json()["status"] == "cancelled"
+    assert refund.json()["balanceAmt"] == 0
+
+    # 4. Seeded vbank + deposit.expired -> transitions ready -> expired
+    seeded = await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "nicepay",
+            "amount": 15000,
+            "order_id": "np_vbank_exp_ord",
+            "payment_key": "NPTD_VBANK_EXP_1",
+            "status": "READY",
+            "method": "vbank",
+        },
+    )
+    assert seeded.status_code == 200
+    q_seed = await client.get(
+        "/nicepay/v1/payments/NPTD_VBANK_EXP_1", headers=_nicepay_auth()
+    )
+    assert q_seed.status_code == 200
+    assert q_seed.json()["vbank"] is not None
+
+    await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "nicepay",
+            "event": "deposit.expired",
+            "id": "NPTD_VBANK_EXP_1",
+            "url": "http://localhost:3000/hook",
+        },
+    )
+    q_exp = await client.get(
+        "/nicepay/v1/payments/NPTD_VBANK_EXP_1", headers=_nicepay_auth()
+    )
+    assert q_exp.status_code == 200
+    assert q_exp.json()["status"] == "expired"
