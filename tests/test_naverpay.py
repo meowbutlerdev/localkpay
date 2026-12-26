@@ -282,3 +282,181 @@ async def test_naverpay_mock_checkout_blocks_invalid_redirect_and_non_ready_acti
         f"/_mock/naverpay/checkout/{rsv_id}?action=approve", follow_redirects=False
     )
     assert after_cancel.status_code == 400
+
+
+async def test_naverpay_recurrent_regist_pay_list_cancel_and_expire(
+    client: httpx.AsyncClient,
+) -> None:
+    # 1. Reserve recurrent registration
+    reg_r = await client.post(
+        "/payments/recurrent/regist/v1/reserve",
+        headers=_naver_headers(),
+        json={
+            "actionType": "NEW",
+            "productCode": "SUB_PRO",
+            "productName": "네이버페이 월간 구독",
+            "totalPayAmount": 12000,
+            "returnUrl": "http://localhost:8787/cb/naver-rec",
+            "merchantUserId": "np_user_1",
+        },
+    )
+    assert reg_r.status_code == 200
+    reg_body = reg_r.json()["body"]
+    reserve_id = reg_body["reserveId"]
+    assert reserve_id.startswith("RCRSV_")
+    assert f"/_mock/naverpay/recurrent/{reserve_id}" in reg_body["checkoutUrl"]
+
+    # 2. Render recurrent mock checkout HTML & approve
+    page = await client.get(f"/_mock/naverpay/recurrent/{reserve_id}")
+    assert page.status_code == 200
+    assert "네이버페이 월간 구독" in page.text
+
+    redir = await client.get(
+        f"/_mock/naverpay/recurrent/{reserve_id}?action=approve",
+        follow_redirects=False,
+    )
+    assert redir.status_code == 302
+    qs = parse_qs(urlparse(redir.headers["location"]).query)
+    assert qs["resultCode"] == ["Success"]
+    recurrent_id = qs["recurrentId"][0]
+    assert recurrent_id.startswith("RE_")
+
+    # Idempotent approval endpoint returns same recurrentId
+    confirm_r = await client.post(
+        "/payments/recurrent/regist/v1/approval",
+        headers=_naver_headers(),
+        json={"reserveId": reserve_id},
+    )
+    assert confirm_r.status_code == 200
+    assert confirm_r.json()["body"]["recurrentId"] == recurrent_id
+    assert confirm_r.json()["body"]["state"] == "ACTIVE"
+
+    # Direct server-side registration (without browser checkout) also works
+    reg2 = await client.post(
+        "/naverpay/payments/recurrent/regist/v1/reserve",
+        headers=_naver_headers(),
+        json={
+            "productCode": "SUB_LITE",
+            "productName": "라이트 구독",
+            "returnUrl": "http://localhost:8787/cb/naver-rec2",
+            "merchantUserId": "np_user_2",
+        },
+    )
+    rsv2 = reg2.json()["body"]["reserveId"]
+    app2 = await client.post(
+        "/naverpay/payments/recurrent/regist/v1/approval",
+        headers=_naver_headers(),
+        json={"reserveId": rsv2, "tempReceiptId": "TMP_1"},
+    )
+    assert app2.status_code == 200
+    recurrent_id_2 = app2.json()["body"]["recurrentId"]
+    assert recurrent_id_2.startswith("RE_")
+
+    # 3. Reserve recurring payment -> approve with Idempotency-Key
+    pay_rsv = await client.post(
+        "/payments/recurrent/pay/v3/reserve",
+        headers=_naver_headers(),
+        json={
+            "recurrentId": recurrent_id,
+            "totalPayAmount": 12000,
+            "taxScopeAmount": 12000,
+            "taxExScopeAmount": 0,
+            "productName": "네이버페이 월간 구독 1회차",
+            "merchantPayId": "np_rec_ord_1",
+            "merchantUserId": "np_user_1",
+        },
+    )
+    assert pay_rsv.status_code == 200
+    payment_id = pay_rsv.json()["body"]["paymentId"]
+    assert payment_id.startswith("NPAY_")
+
+    idem_headers = {**_naver_headers(), "Idempotency-Key": "np-rec-approve-1"}
+    pay_app = await client.post(
+        "/payments/recurrent/pay/v3/approval",
+        headers=idem_headers,
+        json={"recurrentId": recurrent_id, "paymentId": payment_id},
+    )
+    assert pay_app.status_code == 200
+    assert pay_app.json()["body"]["detail"]["status"] == "ADMISSION"
+    assert pay_app.json()["body"]["detail"]["totalPayAmount"] == 12000
+
+    # Idempotency replay & 409 conflict
+    replay = await client.post(
+        "/naverpay/payments/recurrent/pay/v3/approval",
+        headers=idem_headers,
+        json={"recurrentId": recurrent_id, "paymentId": payment_id},
+    )
+    assert replay.status_code == 200
+    assert replay.headers.get("X-Idempotency-Replayed") == "true"
+
+    conflict = await client.post(
+        "/payments/recurrent/pay/v3/approval",
+        headers=idem_headers,
+        json={"recurrentId": recurrent_id, "paymentId": "NPAY_OTHER"},
+    )
+    assert conflict.status_code == 409
+
+    # Cancel and query history of recurrent payment seamlessly
+    cancel_r = await client.post(
+        "/payments/v1/cancel",
+        headers=_naver_headers(),
+        json={
+            "paymentId": payment_id,
+            "cancelAmount": 4000,
+            "cancelReason": "정기결제 부분 환불",
+        },
+    )
+    assert cancel_r.status_code == 200
+    assert cancel_r.json()["body"]["status"] == "PARTIAL_CANCELED"
+    assert cancel_r.json()["body"]["totalRestAmount"] == 8000
+
+    # 4. List recurrent registrations
+    lst = await client.post(
+        "/payments/recurrent/v1/list",
+        headers=_naver_headers(),
+        json={"state": "ACTIVE"},
+    )
+    assert lst.status_code == 200
+    assert lst.json()["body"]["totalCount"] == 2
+
+    # 5. Expire recurrentId -> blocks future pay reserve & re-expire
+    exp = await client.post(
+        "/payments/recurrent/expire/v1/request",
+        headers=_naver_headers(),
+        json={
+            "recurrentId": recurrent_id,
+            "expireRequester": "1",
+            "expireReason": "고객 구독 해지",
+        },
+    )
+    assert exp.status_code == 200
+    assert exp.json()["body"]["state"] == "EXPIRED"
+
+    blocked = await client.post(
+        "/payments/recurrent/pay/v3/reserve",
+        headers=_naver_headers(),
+        json={
+            "recurrentId": recurrent_id,
+            "totalPayAmount": 12000,
+            "productName": "해지 후 결제 시도",
+            "merchantPayId": "np_rec_ord_2",
+        },
+    )
+    assert blocked.status_code == 400
+    assert blocked.json()["code"] == "RecurrentExpired"
+
+    exp_again = await client.post(
+        "/payments/recurrent/expire/v1/request",
+        headers=_naver_headers(),
+        json={"recurrentId": recurrent_id},
+    )
+    assert exp_again.status_code == 400
+    assert exp_again.json()["code"] == "AlreadyExpired"
+
+    unknown = await client.post(
+        "/payments/recurrent/expire/v1/request",
+        headers=_naver_headers(),
+        json={"recurrentId": "RE_NOT_FOUND"},
+    )
+    assert unknown.status_code == 404
+    assert unknown.json()["code"] == "RecurrentNotFound"
