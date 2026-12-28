@@ -21,7 +21,7 @@ import httpx
 PG_SPEC_TARGETS: dict[str, str] = {
     "toss": "https://docs.tosspayments.com/reference",
     "portone": "https://developers.portone.io/api/rest-v2/payment",
-    "nicepay": "https://developers.nicepay.co.kr/docs/pg/auth/authorization/",
+    "nicepay": "https://github.com/nicepayments/nicepay-manual/blob/main/common/api.md",
     "kakaopay": "https://developers.kakaopay.com/docs/payment/online/common",
     "naverpay": "https://docs.pay.naver.com/docs/common/online-payment-overview/",
 }
