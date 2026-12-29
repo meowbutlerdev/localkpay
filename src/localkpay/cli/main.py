@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import socket
 from typing import Any
 
 import httpx
@@ -19,8 +21,16 @@ from localkpay.core.errors import (
     EXIT_CONNECTION_ERROR,
     EXIT_USAGE_ERROR,
     EXIT_VERIFICATION_ERROR,
+    DomainError,
     SelfRecoveryError,
 )
+from localkpay.core.scenarios import (
+    BUILTIN_SCENARIOS,
+    ScenarioDefinition,
+    list_builtin_presets,
+    load_scenario_file,
+)
+from localkpay.webhooks.dispatcher import WebhookDispatcher
 from localkpay.webhooks.signer import (
     verify_nicepay_webhook,
     verify_portone_webhook,
@@ -36,6 +46,10 @@ app = typer.Typer(
 )
 fault_app = typer.Typer(help="Manage chaos fault injection rules.", no_args_is_help=True)
 app.add_typer(fault_app, name="fault")
+scenario_app = typer.Typer(
+    help="Apply or list declarative YAML/JSON scenario presets.", no_args_is_help=True
+)
+app.add_typer(scenario_app, name="scenario")
 
 console = Console()
 err_console = Console(stderr=True)
@@ -77,6 +91,29 @@ def _fail(err: SelfRecoveryError, *, as_json: bool) -> None:
     raise typer.Exit(code=err.exit_code)
 
 
+class _LocalkpayUvicornServer(uvicorn.Server):
+    """Uvicorn server that signals an asyncio.Event once listening sockets are bound."""
+
+    def __init__(self, config: uvicorn.Config, ready_event: asyncio.Event) -> None:
+        super().__init__(config)
+        self._ready_event = ready_event
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets=sockets)
+        if self.started:
+            self._ready_event.set()
+
+
+def _compute_scenario_timeout(scenario: ScenarioDefinition) -> float:
+    total_deliveries = sum(
+        wh.repeat * (2 if wh.out_of_order else 1) for wh in scenario.webhooks
+    )
+    return max(
+        15.0,
+        total_deliveries * WebhookDispatcher.MANUAL_WEBHOOK_TIMEOUT_SEC + 15.0,
+    )
+
+
 def _request_sandbox(
     method: str,
     path: str,
@@ -85,13 +122,32 @@ def _request_sandbox(
     as_json: bool,
     json_body: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
+    timeout: float = 15.0,
 ) -> Any:
     base = _server_url(server)
     url = f"{base}{path}"
     try:
-        with httpx.Client(timeout=15.0) as client:
+        with httpx.Client(timeout=timeout) as client:
             resp = client.request(method, url, json=json_body, params=params)
-    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+    except httpx.TimeoutException as exc:
+        _fail(
+            SelfRecoveryError(
+                cause=(
+                    f"localkpay 샌드박스 서버({base}) 응답이 {timeout:g}초 내에 "
+                    f"완료되지 않았습니다: {exc} "
+                    "(서버가 이미 시드·장애 규칙·웹훅 변경을 커밋했을 수 있습니다.)"
+                ),
+                expected=f"{timeout:g}초 이내 완료되는 샌드박스 API 응답",
+                recovery=(
+                    f"localkpay inspect --server {base} --json "
+                    f"및 localkpay inspect --deliveries --server {base} --json 으로 "
+                    "현재 적용 상태를 확인하세요."
+                ),
+                exit_code=EXIT_CONNECTION_ERROR,
+            ),
+            as_json=as_json,
+        )
+    except (httpx.ConnectError, httpx.NetworkError) as exc:
         _fail(
             SelfRecoveryError(
                 cause=f"localkpay 샌드박스 서버({base})에 연결할 수 없습니다: {exc}",
@@ -194,11 +250,32 @@ def serve(
         envvar="LOCALKPAY_CORS_ORIGINS",
         help="Comma-separated allowed CORS origins (e.g. 'http://localhost:3000').",
     ),
+    config_file: str | None = typer.Option(
+        None,
+        "--config",
+        "-c",
+        envvar="LOCALKPAY_CONFIG",
+        help="Path to a YAML/JSON declarative scenario file to apply on startup.",
+    ),
 ) -> None:
     """Start the local stateful PG mock sandbox server."""
     parsed_cors = (
         [o.strip() for o in cors_origins.split(",") if o.strip()] if cors_origins else []
     )
+    initial_scenario: ScenarioDefinition | None = None
+    if config_file:
+        try:
+            initial_scenario = load_scenario_file(config_file)
+        except Exception as exc:
+            _fail(
+                SelfRecoveryError(
+                    cause=f"시나리오 설정 파일 로드 실패 ({config_file}): {exc}",
+                    expected="유효한 YAML/JSON 시나리오 파일",
+                    recovery="localkpay serve --config examples/scenario_net_cancel.yaml",
+                    exit_code=EXIT_USAGE_ERROR,
+                ),
+                as_json=False,
+            )
     cfg = SandboxConfig(
         host=host,
         port=port,
@@ -215,16 +292,44 @@ def serve(
         webhook_secret=webhook_secret,
         cors_origins=parsed_cors,
     )
-    sandbox_app = create_app(cfg)
+    ready_event = asyncio.Event()
+    try:
+        sandbox_app = create_app(
+            cfg,
+            initial_scenario=initial_scenario,
+            server_ready_event=ready_event,
+        )
+    except DomainError as exc:
+        _fail(
+            SelfRecoveryError(
+                cause=f"시나리오 적용 실패 ({config_file}): {exc.message}",
+                expected=(
+                    "유효한 시드·장애 규칙·웹훅 설정 "
+                    "(웹훅 포함 시 --webhook-url 또는 webhook_config.webhook_url 필요)"
+                ),
+                recovery="localkpay serve --config examples/scenario_net_cancel.yaml",
+                exit_code=EXIT_USAGE_ERROR,
+            ),
+            as_json=False,
+        )
     display_host = "127.0.0.1" if host == "0.0.0.0" else host
-    auto_wh = f"ON ({webhook_url})" if (auto_webhook and webhook_url) else "OFF"
+    auto_wh = f"ON ({cfg.webhook_url})" if (cfg.auto_webhook and cfg.webhook_url) else "OFF"
+    scenario_line = (
+        f"\n  Scenario  : {initial_scenario.name or config_file} "
+        f"(seeds={len(initial_scenario.seeds)}, faults={len(initial_scenario.faults)}, "
+        f"webhooks={len(initial_scenario.webhooks)})"
+        if initial_scenario is not None
+        else ""
+    )
     console.print(
         f"[bold green]localkpay[/bold green] listening on http://{host}:{port}\n"
         f"  Dashboard : http://{display_host}:{port}/\n"
         f"  API Docs  : http://{display_host}:{port}/docs\n"
         f"  Storage   : {cfg.normalized_db_path} | Auto-Webhook: {auto_wh}"
+        f"{scenario_line}"
     )
-    uvicorn.run(sandbox_app, host=host, port=port, log_level="info")
+    uv_config = uvicorn.Config(sandbox_app, host=host, port=port, log_level="info")
+    _LocalkpayUvicornServer(uv_config, ready_event).run()
 
 
 @app.command()
@@ -475,6 +580,130 @@ def fault_clear(
         _emit_json(data)
     else:
         console.print(f"[green]Cleared[/green] {data['deleted']} fault rule(s).")
+
+
+@scenario_app.command("list")
+def scenario_list(
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
+) -> None:
+    """List built-in declarative scenario presets."""
+    presets = list_builtin_presets()
+    if as_json:
+        _emit_json(presets)
+        return
+    table = Table(title="Built-in Scenario Presets")
+    table.add_column("Name")
+    table.add_column("Seeds")
+    table.add_column("Faults")
+    table.add_column("Webhooks")
+    table.add_column("Description")
+    for p in presets:
+        table.add_row(
+            str(p["name"]),
+            str(p["seeds_count"]),
+            str(p["faults_count"]),
+            str(p["webhooks_count"]),
+            str(p["description"]),
+        )
+    console.print(table)
+
+
+@scenario_app.command("apply")
+def scenario_apply(
+    file: str | None = typer.Option(
+        None, "--file", "-f", help="Path to YAML/JSON scenario file."
+    ),
+    preset: str | None = typer.Option(
+        None, "--preset", "-p", help="Built-in scenario preset name."
+    ),
+    reset_override: bool | None = typer.Option(
+        None,
+        "--reset/--no-reset",
+        help="Override scenario's reset flag before applying.",
+    ),
+    timeout: float | None = typer.Option(
+        None,
+        "--timeout",
+        help="HTTP request timeout in seconds (defaults to auto-scaled webhook budget).",
+    ),
+    server: str | None = typer.Option(None, "--server", help="Sandbox server URL."),
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
+) -> None:
+    """Apply a YAML/JSON scenario file or built-in preset to a running sandbox server."""
+    if timeout is not None and timeout <= 0:
+        _fail(
+            SelfRecoveryError(
+                cause=f"--timeout은 0보다 큰 값이어야 합니다 (입력값: {timeout}).",
+                expected="0보다 큰 초 단위 실수(예: 30, 60)",
+                recovery="localkpay scenario apply --preset net-cancel-504 --timeout 30 --json",
+                exit_code=EXIT_USAGE_ERROR,
+            ),
+            as_json=as_json,
+        )
+    if bool(file) == bool(preset):
+        _fail(
+            SelfRecoveryError(
+                cause="--file 또는 --preset 중 정확히 하나를 지정해야 합니다.",
+                expected="--file <path.yaml|path.json> 또는 --preset <name>",
+                recovery="localkpay scenario list --json",
+                exit_code=EXIT_USAGE_ERROR,
+            ),
+            as_json=as_json,
+        )
+
+    if preset:
+        if preset not in BUILTIN_SCENARIOS:
+            available = ", ".join(sorted(BUILTIN_SCENARIOS))
+            _fail(
+                SelfRecoveryError(
+                    cause=f"존재하지 않는 내장 프리셋입니다: {preset!r}",
+                    expected=f"사용 가능한 프리셋: {available}",
+                    recovery="localkpay scenario list --json",
+                    exit_code=EXIT_USAGE_ERROR,
+                ),
+                as_json=as_json,
+            )
+        scenario = BUILTIN_SCENARIOS[preset].model_copy(deep=True)
+    else:
+        assert file is not None
+        try:
+            scenario = load_scenario_file(file)
+        except Exception as exc:
+            _fail(
+                SelfRecoveryError(
+                    cause=f"시나리오 파일 파싱/검증 실패 ({file}): {exc}",
+                    expected="유효한 YAML/JSON 시나리오 파일",
+                    recovery=(
+                        "localkpay scenario apply "
+                        "--file examples/scenario_net_cancel.yaml --json"
+                    ),
+                    exit_code=EXIT_USAGE_ERROR,
+                ),
+                as_json=as_json,
+            )
+
+    if reset_override is not None:
+        scenario.reset = reset_override
+
+    effective_timeout = timeout if timeout is not None else _compute_scenario_timeout(scenario)
+    data = _request_sandbox(
+        "POST",
+        "/_sandbox/scenarios/apply",
+        server=server,
+        as_json=as_json,
+        json_body=scenario.model_dump(mode="json", exclude_unset=True),
+        timeout=effective_timeout,
+    )
+    if as_json:
+        _emit_json(data)
+    else:
+        summary = data.get("summary", {})
+        console.print(
+            f"[green]Applied scenario[/green] {data.get('name') or '(unnamed)'} "
+            f"(seeds={summary.get('seeds_count', 0)}, "
+            f"faults={summary.get('faults_count', 0)}, "
+            f"deliveries={summary.get('deliveries_count', 0)})"
+        )
 
 
 @app.command()

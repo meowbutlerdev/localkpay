@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +24,7 @@ from localkpay.core.idempotency import (
     hash_request_body,
     infer_provider_and_endpoint,
 )
+from localkpay.core.scenarios import ScenarioDefinition, apply_scenario_sync_parts
 from localkpay.providers.kakaopay.router import (
     build_kakaopay_mock_checkout_router,
     build_kakaopay_router,
@@ -111,12 +113,35 @@ def _build_idempotency_conflict_body(provider: str, idempotency_key: str) -> dic
     return {"code": "IDEMPOTENCY_KEY_CONFLICT", "message": message}
 
 
-def create_app(config: SandboxConfig | None = None) -> FastAPI:
+logger = logging.getLogger(__name__)
+
+
+def create_app(
+    config: SandboxConfig | None = None,
+    *,
+    initial_scenario: ScenarioDefinition | None = None,
+    server_ready_event: asyncio.Event | None = None,
+) -> FastAPI:
     """Create and configure a stateful localkpay FastAPI instance."""
     cfg = config or SandboxConfig()
     db = Database(cfg.normalized_db_path)
     chaos = ChaosEngine(db)
     idempotency = IdempotencyStore(db)
+    dispatcher = WebhookDispatcher(db, cfg)
+    initial_webhook_url_snapshot: str | None = None
+    if initial_scenario is not None:
+        try:
+            apply_scenario_sync_parts(
+                db=db,
+                chaos=chaos,
+                config=cfg,
+                scenario=initial_scenario,
+                validate_webhooks=True,
+            )
+            initial_webhook_url_snapshot = cfg.webhook_url
+        except Exception:
+            db.close()
+            raise
     idempotency_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
     idempotency_lock_refs: dict[tuple[str, str, str], int] = {}
 
@@ -140,11 +165,46 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
             else:
                 idempotency_lock_refs[lock_key] = remaining
 
+    async def _dispatch_initial_webhooks() -> None:
+        assert initial_scenario is not None
+        if server_ready_event is not None:
+            await server_ready_event.wait()
+        for wh in initial_scenario.webhooks:
+            try:
+                await dispatcher.trigger(
+                    provider=wh.provider,
+                    event=wh.event,
+                    payment_ref=wh.id,
+                    target_url=wh.url or initial_webhook_url_snapshot,
+                    repeat=wh.repeat,
+                    out_of_order=wh.out_of_order,
+                    corrupt_signature=wh.corrupt_signature,
+                    stale_timestamp_sec=wh.stale_timestamp_sec,
+                    rotate_secret=wh.rotate_secret,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Failed to dispatch initial scenario webhook (%s %s %s)",
+                    wh.provider,
+                    wh.event,
+                    wh.id,
+                )
+
     @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        startup_webhook_task: asyncio.Task[None] | None = None
         try:
+            if initial_scenario is not None and initial_scenario.webhooks:
+                startup_webhook_task = asyncio.create_task(_dispatch_initial_webhooks())
+            app_instance.state.startup_webhook_task = startup_webhook_task
             yield
         finally:
+            if startup_webhook_task is not None and not startup_webhook_task.done():
+                startup_webhook_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await startup_webhook_task
             db.close()
 
     app = FastAPI(
@@ -162,7 +222,7 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
     app.state.db = db
     app.state.chaos = chaos
     app.state.idempotency = idempotency
-    app.state.webhook_dispatcher = WebhookDispatcher(db, cfg)
+    app.state.webhook_dispatcher = dispatcher
 
     @app.exception_handler(DomainError)
     async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:

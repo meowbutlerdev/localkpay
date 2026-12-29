@@ -143,6 +143,7 @@ localkpay serve [options]
 | `--webhook-url` | `LOCALKPAY_WEBHOOK_URL` | 웹훅을 전달받을 내 백엔드 서버 URL | 없음 |
 | `--auto-webhook` | `LOCALKPAY_AUTO_WEBHOOK` | 승인·취소 시 서명된 웹훅 자동 발송 | `false` |
 | `--cors-origins` | `LOCALKPAY_CORS_ORIGINS` | 브라우저 직접 호출을 허용할 프론트엔드 주소(쉼표 구분) | 없음 |
+| `--config`, `-c` | `LOCALKPAY_CONFIG` | 서버 기동 시 자동 적용할 YAML/JSON 시나리오 파일 경로 | 없음 |
 
 ```bash
 # SQLite 파일에 상태 저장 + 프론트엔드(3000) CORS 허용
@@ -183,15 +184,27 @@ localkpay trigger --provider nicepay --event payment.paid --id np-ord-1 --json
 localkpay replay --id whd_xxx --json
 localkpay replay --id whd_xxx --no-resign --url http://localhost:3000/webhooks --json
 
-# 4. 상태·웹훅 전달 이력 조회 및 초기화
+# 4. YAML/JSON 선언형 시나리오 프리셋 일괄 적용
+# 주의: 내장 프리셋과 examples/scenario_net_cancel.yaml은 모두 reset: true이므로
+# 기존 결제·취소·장애 규칙·웹훅 이력을 삭제합니다. (--db 파일 사용 시 serve --config 재시작마다 초기화)
+# 기존 상태를 유지하려면 scenario apply에 --no-reset을 붙이거나, 파일의 reset을 false로 변경하세요.
+localkpay scenario list --json
+localkpay scenario apply --preset net-cancel-504 --json
+localkpay scenario apply --preset net-cancel-504 --no-reset --json
+localkpay scenario apply --file examples/scenario_net_cancel.yaml --json
+localkpay serve --config examples/scenario_net_cancel.yaml
+
+# 5. 상태·웹훅 전달 이력 조회 및 초기화
 localkpay inspect --json
 localkpay inspect --provider naverpay --json
 localkpay inspect --deliveries --json
 localkpay reset --json
 
-# 5. 로컬 웹훅 서명 검증 (toss | portone | nicepay)
+# 6. 로컬 웹훅 서명 검증 (toss | portone | nicepay)
 localkpay verify-webhook --provider toss --secret <SECRET> --headers '<JSON>' --body '<RAW>' --json
 ```
+
+> **시나리오 예제 파일 및 초기화 안내:** `pip install localkpay`로 설치한 wheel 패키지에는 `examples/` 디렉터리가 포함되지 않습니다. 저장소 밖에서 실행할 경우 [GitHub 저장소](https://github.com/meowbutlerdev/localkpay)의 `examples/scenario_net_cancel.yaml` 파일을 직접 내려받거나 저장소를 클론해 사용하세요. 또한 `serve --config`에는 `--no-reset` 옵션이 없으므로, 파일 DB(`--db`)의 기존 기록을 유지하려면 YAML의 `reset`을 `false`로 바꾸거나 `--config` 없이 서버를 띄운 뒤 `localkpay scenario apply --no-reset`으로 적용하세요.
 
 **종료 코드:** `0`(성공) · `2`(인자·옵션·요청 오류) · `3`(샌드박스 서버 연결 실패) · `4`(웹훅 서명 또는 타임스탬프 검증 실패)
 
