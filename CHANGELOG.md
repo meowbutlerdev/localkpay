@@ -4,6 +4,15 @@
 
 이 문서는 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 형식을 따르며, 이 프로젝트는 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)을 준수합니다.
 
+## [1.3.0](https://github.com/meowbutlerdev/localkpay/compare/v1.2.0...v1.3.0) (2026-12-29)
+
+
+### Added
+
+* **inspector:** 대시보드 요청 헤더·Idempotency-Key 이력 조회 API·UI·CLI 추가 ([#24](https://github.com/meowbutlerdev/localkpay/issues/24)) ([2d7abae](https://github.com/meowbutlerdev/localkpay/commit/2d7abae8f12cb5555f8615427a06af44a2886bf4))
+* **scenarios:** YAML/JSON 선언형 시나리오 프리셋 API·CLI·--config 구현 ([#22](https://github.com/meowbutlerdev/localkpay/issues/22)) ([52d0a10](https://github.com/meowbutlerdev/localkpay/commit/52d0a10f7b77d7796dcba1b155f5a657ba170e8b))
+* **webhooks:** 실패 웹훅 단건 재전송 API·CLI·대시보드 구현 ([#21](https://github.com/meowbutlerdev/localkpay/issues/21)) ([93b4357](https://github.com/meowbutlerdev/localkpay/commit/93b4357fb5668be5a52bfe3f5de812eb72d1f5e7))
+
 ## [1.2.0](https://github.com/meowbutlerdev/localkpay/compare/v1.1.0...v1.2.0) (2026-12-26)
 
 
