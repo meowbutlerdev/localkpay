@@ -16,7 +16,7 @@ from localkpay.chaos.models import FaultRuleCreate
 from localkpay.config import SandboxConfig
 from localkpay.core.db import Database, now_kst_iso, now_utc_iso
 from localkpay.core.errors import DomainError
-from localkpay.core.models import ProviderName, compute_amounts
+from localkpay.core.models import ProviderName, compute_amounts, validate_webhook_url
 from localkpay.core.repository import insert_payment
 from localkpay.providers.nicepay.service import build_nicepay_vbank_info
 from localkpay.webhooks.dispatcher import WebhookDispatcher
@@ -398,13 +398,18 @@ def apply_scenario_sync_parts(
     if scenario.webhook_config is not None:
         if "webhook_url" in scenario.webhook_config.model_fields_set:
             cleaned = (scenario.webhook_config.webhook_url or "").strip()
-            effective_webhook_url = cleaned or None
+            effective_webhook_url = (
+                validate_webhook_url(cleaned, allowed_hosts=config.webhook_allowed_hosts)
+                if cleaned
+                else None
+            )
         if scenario.webhook_config.auto_webhook is not None:
             effective_auto_webhook = scenario.webhook_config.auto_webhook
 
     if validate_webhooks and scenario.webhooks:
         for wh in scenario.webhooks:
-            if not (wh.url or effective_webhook_url):
+            target = wh.url or effective_webhook_url
+            if not target:
                 raise DomainError(
                     code="WEBHOOK_URL_MISSING",
                     message=(
@@ -414,6 +419,7 @@ def apply_scenario_sync_parts(
                     ),
                     status_code=400,
                 )
+            validate_webhook_url(target, allowed_hosts=config.webhook_allowed_hosts)
 
     seeded_items: list[dict[str, Any]] = []
     added_faults: list[dict[str, Any]] = []

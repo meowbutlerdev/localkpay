@@ -80,12 +80,13 @@ async def test_naverpay_full_lifecycle_reserve_checkout_apply_cancel_and_history
     assert "Mock 결제창" in page.text
     assert "결제 승인" in page.text
 
-    # 3. Approve on Mock checkout -> 302 redirect with one-time paymentId
-    redir = await client.get(
-        f"/_mock/naverpay/checkout/{reserve_id}?action=approve",
+    # 3. Approve on Mock checkout -> 303 redirect with one-time paymentId
+    redir = await client.post(
+        f"/_mock/naverpay/checkout/{reserve_id}",
+        data={"action": "approve"},
         follow_redirects=False,
     )
-    assert redir.status_code == 302
+    assert redir.status_code == 303
     qs = parse_qs(urlparse(redir.headers["location"]).query)
     assert qs["resultCode"] == ["Success"]
     payment_id = qs["paymentId"][0]
@@ -228,11 +229,12 @@ async def test_naverpay_seed_checkout_cancel_and_openapi_dedup(
         },
     )
     reserve_id = res.json()["body"]["reserveId"]
-    cancel_redir = await client.get(
-        f"/_mock/naverpay/checkout/{reserve_id}?action=cancel",
+    cancel_redir = await client.post(
+        f"/_mock/naverpay/checkout/{reserve_id}",
+        data={"action": "cancel"},
         follow_redirects=False,
     )
-    assert cancel_redir.status_code == 302
+    assert cancel_redir.status_code == 303
     qs = parse_qs(urlparse(cancel_redir.headers["location"]).query)
     assert qs["resultCode"] == ["Fail"]
     assert qs["resultMessage"] == ["userCancel"]
@@ -273,13 +275,17 @@ async def test_naverpay_mock_checkout_blocks_invalid_redirect_and_non_ready_acti
         },
     )
     rsv_id = rsv.json()["body"]["reserveId"]
-    c_chk = await client.get(
-        f"/_mock/naverpay/checkout/{rsv_id}?action=cancel", follow_redirects=False
+    c_chk = await client.post(
+        f"/_mock/naverpay/checkout/{rsv_id}",
+        data={"action": "cancel"},
+        follow_redirects=False,
     )
-    assert c_chk.status_code == 302
+    assert c_chk.status_code == 303
 
-    after_cancel = await client.get(
-        f"/_mock/naverpay/checkout/{rsv_id}?action=approve", follow_redirects=False
+    after_cancel = await client.post(
+        f"/_mock/naverpay/checkout/{rsv_id}",
+        data={"action": "approve"},
+        follow_redirects=False,
     )
     assert after_cancel.status_code == 400
 
@@ -311,11 +317,12 @@ async def test_naverpay_recurrent_regist_pay_list_cancel_and_expire(
     assert page.status_code == 200
     assert "네이버페이 월간 구독" in page.text
 
-    redir = await client.get(
-        f"/_mock/naverpay/recurrent/{reserve_id}?action=approve",
+    redir = await client.post(
+        f"/_mock/naverpay/recurrent/{reserve_id}",
+        data={"action": "approve"},
         follow_redirects=False,
     )
-    assert redir.status_code == 302
+    assert redir.status_code == 303
     qs = parse_qs(urlparse(redir.headers["location"]).query)
     assert qs["resultCode"] == ["Success"]
     recurrent_id = qs["recurrentId"][0]

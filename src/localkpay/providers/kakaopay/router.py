@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 from typing import Any
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -138,6 +139,20 @@ def build_kakaopay_router(prefix: str = "") -> APIRouter:
     return router
 
 
+async def _extract_checkout_action(request: Request) -> str:
+    raw = (await request.body()).decode("utf-8", errors="replace")
+    form = parse_qs(raw, keep_blank_values=False)
+    action_vals = form.get("action")
+    action = action_vals[0] if action_vals else request.query_params.get("action", "")
+    if not action:
+        raise DomainError(
+            code="INVALID_ACTION",
+            message="action 파라미터가 필요합니다 (approve | cancel | fail).",
+            status_code=400,
+        )
+    return action
+
+
 def build_kakaopay_mock_checkout_router() -> APIRouter:
     """Build unauthenticated mock browser checkout router at /_mock/kakaopay/checkout/{tid}."""
     router = APIRouter(tags=["kakaopay-mock-checkout"])
@@ -145,12 +160,8 @@ def build_kakaopay_mock_checkout_router() -> APIRouter:
     @router.get("/_mock/kakaopay/checkout/{tid}", response_model=None)
     def mock_checkout(
         tid: str,
-        action: str | None = None,
         svc: KakaoPayService = Depends(_get_service),
     ) -> Response:
-        if action:
-            redirect_url = svc.handle_checkout_action(tid, action)
-            return RedirectResponse(url=redirect_url, status_code=302)
         payment = svc.get_checkout_info(tid)
         html = render_checkout_html(
             tid=tid,
@@ -158,5 +169,15 @@ def build_kakaopay_mock_checkout_router() -> APIRouter:
             total_amount=int(payment["total_amount"]),
         )
         return HTMLResponse(content=html, status_code=200)
+
+    @router.post("/_mock/kakaopay/checkout/{tid}", response_model=None)
+    async def mock_checkout_action(
+        tid: str,
+        request: Request,
+        svc: KakaoPayService = Depends(_get_service),
+    ) -> Response:
+        action = await _extract_checkout_action(request)
+        redirect_url = svc.handle_checkout_action(tid, action)
+        return RedirectResponse(url=redirect_url, status_code=303)
 
     return router

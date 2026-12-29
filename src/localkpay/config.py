@@ -26,6 +26,7 @@ class SandboxConfig(BaseModel):
     previous_webhook_secret: str = Field(default="whsec_b2xkX3dlYmhvb2tfc2VjcmV0X2xvY2Fsa3BheQ==")
     allow_unseeded_toss_confirm: bool = Field(default=True)
     cors_origins: list[str] = Field(default_factory=list)
+    webhook_allowed_hosts: list[str] = Field(default_factory=list)
 
     @property
     def normalized_db_path(self) -> str:

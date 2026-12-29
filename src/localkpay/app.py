@@ -10,6 +10,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Any
+from urllib.parse import parse_qsl, urlencode
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -127,20 +128,68 @@ _SENSITIVE_BODY_KEYS = frozenset(
         "cardno",
         "cardnumber",
         "card_number",
+        "number",
         "cardpw",
         "cardpassword",
         "card_password",
+        "expyear",
+        "exp_year",
+        "expmonth",
+        "exp_month",
+        "cardexpirationyear",
+        "cardexpirationmonth",
+        "expirationyear",
+        "expirationmonth",
         "idno",
         "id_no",
         "encdata",
         "secretkey",
         "secret_key",
+        "cidsecret",
+        "cid_secret",
+        "authkey",
+        "auth_key",
+        "accountnumber",
+        "account_number",
+        "refundaccount",
+        "refund_account",
         "password",
         "cvc",
         "cvv",
         "billingpw",
     }
 )
+
+MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
+
+_CSP_DEFAULT_HTML = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+_CSP_SWAGGER_DOCS = (
+    "default-src 'self' https://cdn.jsdelivr.net; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "img-src 'self' data: https://fastapi.tiangolo.com https://cdn.jsdelivr.net; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'"
+)
+
+
+def _apply_security_headers(response: Response, path: str) -> Response:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    content_type = (response.headers.get("content-type") or "").lower()
+    if "text/html" in content_type:
+        csp = _CSP_SWAGGER_DOCS if path == "/docs" else _CSP_DEFAULT_HTML
+        response.headers.setdefault("Content-Security-Policy", csp)
+    return response
 
 
 def _sanitize_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -175,6 +224,14 @@ def _sanitize_body_text(raw_bytes: bytes, max_len: int = 16384) -> str:
     try:
         parsed = json.loads(text)
     except (ValueError, TypeError):
+        if "=" in text and "\n" not in text:
+            pairs = parse_qsl(text, keep_blank_values=True)
+            if pairs and any(k.lower() in _SENSITIVE_BODY_KEYS for k, _ in pairs):
+                redacted_pairs = [
+                    (k, "[REDACTED]" if k.lower() in _SENSITIVE_BODY_KEYS else v)
+                    for k, v in pairs
+                ]
+                return urlencode(redacted_pairs)[:max_len]
         return text[:max_len]
     if isinstance(parsed, (dict, list)):
         return dumps_json(_sanitize_json_value(parsed))[:max_len]
@@ -313,7 +370,25 @@ def create_app(
                 "/openapi.json",
             }
         ):
-            return await call_next(request)
+            return _apply_security_headers(await call_next(request), path)
+
+        content_length_hdr = request.headers.get("content-length")
+        if content_length_hdr:
+            try:
+                if int(content_length_hdr) > MAX_REQUEST_BODY_BYTES:
+                    return _apply_security_headers(
+                        JSONResponse(
+                            status_code=413,
+                            content=format_provider_error(
+                                infer_provider_and_endpoint(path)[0],
+                                code="PAYLOAD_TOO_LARGE",
+                                message="요청 본문이 허용 크기를 초과했습니다.",
+                            ),
+                        ),
+                        path,
+                    )
+            except ValueError:
+                pass
 
         started = time.perf_counter()
         provider, norm_endpoint = infer_provider_and_endpoint(path)
@@ -425,6 +500,15 @@ def create_app(
 
             if raw_body is None:
                 raw_body = await request.body()
+            if len(raw_body) > MAX_REQUEST_BODY_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content=format_provider_error(
+                        provider,
+                        code="PAYLOAD_TOO_LARGE",
+                        message="요청 본문이 허용 크기를 초과했습니다.",
+                    ),
+                )
             response = await call_next(request)
 
             # Read response body so we can both save idempotency and handle commit_then_fail
@@ -495,7 +579,7 @@ def create_app(
             resp_headers=resp_headers,
             resp_bytes=resp_bytes,
         )
-        return final_response
+        return _apply_security_headers(final_response, path)
 
     # Register CORSMiddleware after sandbox_middleware so Starlette's LIFO stack
     # runs CORS outermost (handling OPTIONS preflight and adding CORS headers to

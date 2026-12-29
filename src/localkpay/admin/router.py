@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from localkpay.chaos.engine import ChaosEngine
 from localkpay.chaos.models import FaultRule, FaultRuleCreate
 from localkpay.core.db import Database, loads_json
+from localkpay.core.models import validate_webhook_url
 from localkpay.core.repository import fetch_all_cancels_grouped
 from localkpay.scenarios import (
     MAX_STALE_TIMESTAMP_SEC,
@@ -318,7 +319,11 @@ def update_webhook_config(
     cfg = request.app.state.config
     if "webhook_url" in payload.model_fields_set:
         cleaned = (payload.webhook_url or "").strip()
-        cfg.webhook_url = cleaned or None
+        cfg.webhook_url = (
+            validate_webhook_url(cleaned, allowed_hosts=cfg.webhook_allowed_hosts)
+            if cleaned
+            else None
+        )
     if payload.auto_webhook is not None:
         cfg.auto_webhook = payload.auto_webhook
     return {

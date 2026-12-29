@@ -178,6 +178,12 @@ def serve(
         envvar="LOCALKPAY_CORS_ORIGINS",
         help="Comma-separated allowed CORS origins (e.g. 'http://localhost:3000').",
     ),
+    webhook_allowed_hosts: str | None = typer.Option(
+        None,
+        "--webhook-allowed-hosts",
+        envvar="LOCALKPAY_WEBHOOK_ALLOWED_HOSTS",
+        help="Comma-separated extra allowed webhook target hosts (e.g. 'app,webhook.internal').",
+    ),
     config_file: str | None = typer.Option(
         None,
         "--config",
@@ -189,6 +195,11 @@ def serve(
     """Start the local stateful PG mock sandbox server."""
     parsed_cors = (
         [o.strip() for o in cors_origins.split(",") if o.strip()] if cors_origins else []
+    )
+    parsed_webhook_hosts = (
+        [h.strip() for h in webhook_allowed_hosts.split(",") if h.strip()]
+        if webhook_allowed_hosts
+        else []
     )
     initial_scenario: ScenarioDefinition | None = None
     if config_file:
@@ -219,6 +230,7 @@ def serve(
         nicepay_secret_key=nicepay_secret,
         webhook_secret=webhook_secret,
         cors_origins=parsed_cors,
+        webhook_allowed_hosts=parsed_webhook_hosts,
     )
     ready_event = asyncio.Event()
     try:

@@ -15,6 +15,7 @@ import httpx
 from localkpay.config import SandboxConfig
 from localkpay.core.db import KST, Database, dumps_json, loads_json, now_kst_iso, now_utc_iso
 from localkpay.core.errors import DomainError
+from localkpay.core.models import validate_webhook_url
 from localkpay.providers.nicepay.schemas import format_nicepay_payment
 from localkpay.providers.toss.schemas import format_toss_payment
 from localkpay.webhooks.signer import (
@@ -327,8 +328,8 @@ class WebhookDispatcher:
         timeout_sec: float | None = None,
     ) -> list[dict[str, Any]]:
         """Dispatch webhook(s) to target_url and persist delivery history."""
-        url = target_url or self._config.webhook_url
-        if not url:
+        raw_url = target_url or self._config.webhook_url
+        if not raw_url:
             raise DomainError(
                 code="WEBHOOK_URL_MISSING",
                 message=(
@@ -337,6 +338,9 @@ class WebhookDispatcher:
                 ),
                 status_code=400,
             )
+        url = validate_webhook_url(
+            raw_url, allowed_hosts=self._config.webhook_allowed_hosts
+        )
 
         payment = self._find_payment(provider, payment_ref)
         if not out_of_order:
@@ -355,7 +359,9 @@ class WebhookDispatcher:
             self.MANUAL_WEBHOOK_TIMEOUT_SEC if timeout_sec is None else timeout_sec
         )
 
-        async with httpx.AsyncClient(timeout=effective_timeout) as http:
+        async with httpx.AsyncClient(
+            timeout=effective_timeout, follow_redirects=False
+        ) as http:
             for event_type, payload in events:
                 raw_body = dumps_json(payload)
                 stable_event_id = str(
@@ -422,13 +428,16 @@ class WebhookDispatcher:
             else "portone"
         )
 
-        url = (target_url or "").strip() or str(row["target_url"])
-        if not url:
+        raw_url = (target_url or "").strip() or str(row["target_url"])
+        if not raw_url:
             raise DomainError(
                 code="WEBHOOK_URL_MISSING",
                 message="재전송할 웹훅 수신 URL이 비어 있습니다.",
                 status_code=400,
             )
+        url = validate_webhook_url(
+            raw_url, allowed_hosts=self._config.webhook_allowed_hosts
+        )
 
         event_id = str(row["event_id"])
         event_type = str(row["event_type"])
@@ -471,7 +480,9 @@ class WebhookDispatcher:
         effective_timeout = (
             self.MANUAL_WEBHOOK_TIMEOUT_SEC if timeout_sec is None else timeout_sec
         )
-        async with httpx.AsyncClient(timeout=effective_timeout) as http:
+        async with httpx.AsyncClient(
+            timeout=effective_timeout, follow_redirects=False
+        ) as http:
             return await self._send_once(
                 http=http,
                 provider=provider,

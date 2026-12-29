@@ -63,13 +63,14 @@ def render_mock_checkout_html(
     h1 {{ font-size: 18px; margin-bottom: 12px; }}
     .meta {{ color: #4b5563; font-size: 14px; margin-bottom: 20px; }}
     .actions {{ display: flex; flex-direction: column; gap: 10px; }}
-    a.btn {{
-      display: block; text-align: center; padding: 12px;
-      border-radius: 8px; text-decoration: none; font-weight: 600;
+    .actions form {{ margin: 0; }}
+    button.btn {{
+      display: block; width: 100%; text-align: center; padding: 12px;
+      border: 0; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer;
     }}
-    a.approve {{ background: {approve_bg}; color: {approve_fg}; }}
-    a.cancel {{ background: #e5e7eb; color: #111827; }}
-    a.fail {{ background: #fee2e2; color: #991b1b; }}
+    button.approve {{ background: {approve_bg}; color: {approve_fg}; }}
+    button.cancel {{ background: #e5e7eb; color: #111827; }}
+    button.fail {{ background: #fee2e2; color: #991b1b; }}
   </style>
 </head>
 <body>
@@ -80,9 +81,18 @@ def render_mock_checkout_html(
     <div><strong>결제금액:</strong> {amount:,}원</div>
   </div>
   <div class="actions">
-    <a class="btn approve" href="?action=approve">결제 승인</a>
-    <a class="btn cancel" href="?action=cancel">결제 취소</a>
-    <a class="btn fail" href="?action=fail">결제 실패</a>
+    <form method="post">
+      <input type="hidden" name="action" value="approve" />
+      <button type="submit" class="btn approve">결제 승인</button>
+    </form>
+    <form method="post">
+      <input type="hidden" name="action" value="cancel" />
+      <button type="submit" class="btn cancel">결제 취소</button>
+    </form>
+    <form method="post">
+      <input type="hidden" name="action" value="fail" />
+      <button type="submit" class="btn fail">결제 실패</button>
+    </form>
   </div>
 </body>
 </html>"""
