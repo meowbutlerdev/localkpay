@@ -509,6 +509,22 @@ def inspect(
             ),
             as_json=as_json,
         )
+    if idempotency_key is not None and not (requests_log or idempotency_log):
+        _fail(
+            SelfRecoveryError(
+                cause=(
+                    "--idempotency-key 필터는 --requests 또는 --idempotency 옵션과 "
+                    "함께 사용해야 합니다."
+                ),
+                expected="--requests 또는 --idempotency와 함께 --idempotency-key 지정",
+                recovery=(
+                    f"localkpay inspect --requests --idempotency-key {idempotency_key} --json "
+                    f"(또는 --idempotency)"
+                ),
+                exit_code=EXIT_USAGE_ERROR,
+            ),
+            as_json=as_json,
+        )
 
     params: dict[str, Any] = {}
     if provider:

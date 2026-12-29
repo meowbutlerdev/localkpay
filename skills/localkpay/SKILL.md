@@ -37,7 +37,7 @@ Focus on the 80% most-used entry points:
 | `localkpay fault add` | Injects deterministic network/PG faults | `--path "/v1/payments/confirm"`, `--mode <delay\|http_error\|timeout\|commit_then_fail>`, `--status 504`, `--times 1`, `--json` |
 | `localkpay trigger` | Dispatches signed or chaos webhooks | `--provider <toss\|portone\|nicepay>`, `--event`, `--id`, `--repeat`, `--out-of-order`, `--corrupt-signature`, `--stale-timestamp`, `--json` |
 | `localkpay replay` | Replays a single recorded webhook delivery | `--id <whd_...>`, `--url <URL>`, `--resign/--no-resign`, `--json` |
-| `localkpay inspect` | Queries payments, webhook deliveries, request logs, or Idempotency-Key history | `--provider <name>`, `--deliveries`, `--requests`, `--idempotency`, `--idempotency-key <key>`, `--json` |
+| `localkpay inspect` | Queries payments, webhook deliveries, request logs, or Idempotency-Key history | `--provider <name>`, `--deliveries`, `--requests`, `--idempotency`, `--idempotency-key <key>` (with `--requests` or `--idempotency`), `--json` |
 | `localkpay verify-webhook` | Verifies raw-byte HMAC/SHA-256 webhook signatures | `--provider`, `--secret <SECRET>`, `--headers '<JSON>'`, `--body '<RAW>'`, `--json` |
 
 ## Common Recipes

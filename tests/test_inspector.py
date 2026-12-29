@@ -209,3 +209,16 @@ def test_cli_inspect_requests_and_idempotency(live_sandbox_url: str) -> None:
         ["inspect", "--requests", "--idempotency", "--json"],
     )
     assert r_conflict.exit_code == EXIT_USAGE_ERROR
+
+
+def test_cli_inspect_idempotency_key_requires_requests_or_idempotency_view() -> None:
+    for args in (
+        ["inspect", "--idempotency-key", "idem-1", "--json"],
+        ["inspect", "--deliveries", "--idempotency-key", "idem-1", "--json"],
+    ):
+        res = runner.invoke(cli_app, args)
+        assert res.exit_code == EXIT_USAGE_ERROR, res.stdout
+        payload = json.loads(res.stdout)
+        assert payload["ok"] is False
+        assert "--idempotency-key" in payload["error"]["cause"]
+        assert "--requests" in payload["error"]["recovery"]
