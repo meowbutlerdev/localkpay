@@ -40,7 +40,7 @@
 - **외부 인프라 없는 로컬·CI 즉시 실행:** 테스트 계정 발급이나 ngrok 터널링 없이 SQLite 인메모리 기반으로 로컬과 GitHub Actions에서 일관된 E2E 테스트를 실행합니다.
 - **`BASE_URL`만 바꿔 바로 연동:** 앱의 PG 엔드포인트만 `http://localhost:8787`로 변경하면 인증 헤더, 상태 머신, 금액·취소 정합성(`총액 = 공급가액 + 부가세 + 면세액`), 멱등성(`Idempotency-Key` 재응답 및 `409 Conflict`)을 그대로 검증합니다.
 - **웹훅 카오스 & 실제 서명 검증:** 실제 HMAC-SHA256 / SHA-256 바이트 서명과 함께 중복(`repeat`), 역순(`out_of_order`), 서명 변조(`corrupt_signature`), 만료 타임스탬프(`stale_timestamp`), 시크릿 로테이션(`rotate_secret`)을 지원합니다.
-- **내장 웹 대시보드:** 결제 실시간 모니터링(3초 자동 갱신), 인라인 부분·전액 취소, 카오스 규칙 제어, 웹훅 전달 이력 및 서명 검증(`VALID` / `INVALID`)을 브라우저에서 바로 확인합니다.
+- **내장 웹 대시보드:** 결제 실시간 모니터링(3초 자동 갱신), 인라인 부분·전액 취소, 카오스 규칙 제어, 웹훅 전달 이력·서명 검증(`VALID` / `INVALID`) 및 실패 웹훅 단건 재전송을 브라우저에서 바로 수행합니다.
 
 ### 지원 PG
 
@@ -177,10 +177,12 @@ localkpay fault add --path "/v1/payments/confirm" --mode commit_then_fail --stat
 localkpay fault list --json
 localkpay fault clear --json
 
-# 3. 웹훅 트리거 (toss | portone | nicepay)
+# 3. 웹훅 트리거 (toss | portone | nicepay) 및 단건 재전송
 localkpay trigger --provider toss --event deposit.done --id ord-1 --repeat 3 --json
 localkpay trigger --provider portone --event payment.paid --id pay-1 --out-of-order --json
 localkpay trigger --provider nicepay --event payment.paid --id np-ord-1 --json
+localkpay replay --id whd_xxx --json
+localkpay replay --id whd_xxx --no-resign --url http://localhost:3000/webhooks --json
 
 # 4. YAML/JSON 선언형 시나리오 프리셋 일괄 적용
 localkpay scenario list --json

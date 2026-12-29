@@ -53,6 +53,13 @@ class WebhookVerifyRequest(BaseModel):
     max_age_sec: int = Field(default=300, ge=0)
 
 
+class WebhookReplayRequest(BaseModel):
+    """Request payload for POST /_sandbox/webhooks/deliveries/{delivery_id}/replay."""
+
+    url: str | None = None
+    resign: bool = Field(default=True)
+
+
 class WebhookConfigUpdate(BaseModel):
     """Request payload for PATCH /_sandbox/webhooks/config."""
 
@@ -152,6 +159,51 @@ def clear_faults(request: Request) -> dict[str, Any]:
     return {"ok": True, "deleted": deleted}
 
 
+def _verify_delivery_signature(
+    config: Any,
+    *,
+    provider: str,
+    raw_body: str,
+    headers: dict[str, str],
+    created_at: Any,
+) -> dict[str, Any]:
+    delivery_epoch: float | None = None
+    if isinstance(created_at, str) and created_at:
+        try:
+            dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            delivery_epoch = dt.timestamp()
+        except ValueError:
+            delivery_epoch = None
+    if provider == "toss":
+        vr = verify_toss_webhook(
+            raw_body=raw_body,
+            headers=headers,
+            secret=config.webhook_secret,
+            max_age_sec=300,
+            now_epoch=delivery_epoch,
+        )
+    elif provider == "nicepay":
+        vr = verify_nicepay_webhook(
+            raw_body=raw_body,
+            secret_key=config.nicepay_secret_key,
+        )
+    else:
+        vr = verify_portone_webhook(
+            raw_body=raw_body,
+            headers=headers,
+            secret=config.webhook_secret,
+            max_age_sec=300,
+            now_epoch=delivery_epoch,
+        )
+    return {
+        "valid": vr.valid,
+        "reason": vr.reason,
+        "matched_signature": vr.matched_signature,
+    }
+
+
 @router.get("/webhooks/deliveries")
 def list_webhook_deliveries(
     request: Request, provider: str | None = None
@@ -173,46 +225,46 @@ def list_webhook_deliveries(
         headers = {str(k): str(v) for k, v in headers_raw.items()}
         item["request_headers"] = headers
         item["success"] = bool(item.get("success", 0))
-        raw_body = str(item.get("request_body") or "")
-        prov = str(item.get("provider") or "")
-        delivery_epoch: float | None = None
-        created_raw = item.get("created_at")
-        if isinstance(created_raw, str) and created_raw:
-            try:
-                dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=UTC)
-                delivery_epoch = dt.timestamp()
-            except ValueError:
-                delivery_epoch = None
-        if prov == "toss":
-            vr = verify_toss_webhook(
-                raw_body=raw_body,
-                headers=headers,
-                secret=config.webhook_secret,
-                max_age_sec=300,
-                now_epoch=delivery_epoch,
-            )
-        elif prov == "nicepay":
-            vr = verify_nicepay_webhook(
-                raw_body=raw_body,
-                secret_key=config.nicepay_secret_key,
-            )
-        else:
-            vr = verify_portone_webhook(
-                raw_body=raw_body,
-                headers=headers,
-                secret=config.webhook_secret,
-                max_age_sec=300,
-                now_epoch=delivery_epoch,
-            )
-        item["signature_verification"] = {
-            "valid": vr.valid,
-            "reason": vr.reason,
-            "matched_signature": vr.matched_signature,
-        }
+        item["signature_verification"] = _verify_delivery_signature(
+            config,
+            provider=str(item.get("provider") or ""),
+            raw_body=str(item.get("request_body") or ""),
+            headers=headers,
+            created_at=item.get("created_at"),
+        )
         result.append(item)
     return result
+
+
+@router.post("/webhooks/deliveries/{delivery_id}/replay")
+async def replay_webhook_delivery(
+    delivery_id: str,
+    request: Request,
+    payload: WebhookReplayRequest | None = None,
+) -> dict[str, Any]:
+    """Replay a single recorded webhook delivery by its delivery ID."""
+    dispatcher = getattr(request.app.state, "webhook_dispatcher", None)
+    if dispatcher is None:
+        raise HTTPException(status_code=501, detail="Webhook dispatcher not initialized.")
+    req = payload or WebhookReplayRequest()
+    delivery = await dispatcher.replay(
+        delivery_id,
+        target_url=req.url,
+        resign=req.resign,
+    )
+    delivery["signature_verification"] = _verify_delivery_signature(
+        request.app.state.config,
+        provider=str(delivery.get("provider") or ""),
+        raw_body=str(delivery.get("request_body") or ""),
+        headers=delivery.get("request_headers") or {},
+        created_at=delivery.get("created_at"),
+    )
+    return {
+        "ok": True,
+        "replayed_from": delivery_id,
+        "resigned": req.resign,
+        "delivery": delivery,
+    }
 
 
 @router.post("/webhooks/verify")

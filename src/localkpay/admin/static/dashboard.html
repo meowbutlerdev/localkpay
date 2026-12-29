@@ -613,6 +613,7 @@
     let cachedState = { payments: [], faults: [] };
     let cachedDeliveries = [];
     let selectedWebhookTarget = null;
+    let replayResign = true;
 
     function escapeHtml(str) {
       return String(str ?? "")
@@ -840,6 +841,14 @@
       });
     }
 
+    async function replayDelivery(realIdx) {
+      const d = cachedDeliveries[realIdx];
+      if (!d) return;
+      await apiCall("POST", `/_sandbox/webhooks/deliveries/${encodeURIComponent(d.id)}/replay`, {
+        resign: replayResign
+      });
+    }
+
     async function resetSandbox() {
       closeWebhookDrawer();
       await apiCall("DELETE", "/_sandbox/reset");
@@ -1052,6 +1061,7 @@
           <input id="wh-cfg-url" class="mono-input" type="text" value="${escapeHtml(whCfg.webhook_url || "")}" placeholder="내 백엔드 웹훅 수신 URL (예: localhost:3000/webhooks)" style="min-width:260px; flex:1;" />
           <label><input id="wh-cfg-auto" type="checkbox" ${whCfg.auto_webhook ? "checked" : ""} /> 승인·취소 시 자동 발송</label>
           <button class="primary" onclick="saveWebhookConfig()">설정 저장</button>
+          <label style="margin-left:auto;"><input id="wh-replay-resign" type="checkbox" ${replayResign ? "checked" : ""} onchange="replayResign = this.checked" /> 재전송 시 최신 서명 재계산</label>
         </div>`;
       if (!list.length) {
         el.innerHTML = `${cfgBar}<div class="empty"><div>웹훅 전달 이력이 없습니다. 위에서 수신 URL과 자동 발송을 설정하거나, <strong>결제 내역</strong> 탭에서 <strong>웹훅</strong> 버튼으로 발송해 보세요.</div></div>`;
@@ -1063,6 +1073,7 @@
         const sigCell = sv.valid
           ? `<span class="badge badge-ok">VALID</span>`
           : `<span class="badge badge-err">INVALID</span><span class="verify-reason">${escapeHtml(sv.reason)}</span>`;
+        const replayCls = d.success ? "sm" : "sm primary";
         return `
         <tr>
           <td><span class="badge badge-info">${escapeHtml(d.provider)}</span></td>
@@ -1074,6 +1085,7 @@
           <td class="num">${d.duration_ms != null ? d.duration_ms + "ms" : "-"}</td>
           <td>
             <div class="inline-actions">
+              <button class="${replayCls}" onclick="replayDelivery(${realIdx})" title="이 웹훅을 다시 전송합니다">재전송</button>
               <button class="sm" onclick="verifyDelivery(${realIdx})">재검증</button>
               <button class="sm" onclick="inspectDelivery(${realIdx})">헤더·서명</button>
             </div>
@@ -1084,7 +1096,7 @@
         ${cfgBar}
         <table>
           <thead>
-            <tr><th>PG</th><th>이벤트</th><th>대상 URL</th><th>응답</th><th>서명 검증</th><th>시도</th><th style="text-align:right">지연</th><th>상세</th></tr>
+            <tr><th>PG</th><th>이벤트</th><th>대상 URL</th><th>응답</th><th>서명 검증</th><th>시도</th><th style="text-align:right">지연</th><th>제어 / 상세</th></tr>
           </thead>
           <tbody>${rows}</tbody>
         </table>`;
