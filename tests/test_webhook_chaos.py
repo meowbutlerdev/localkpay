@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -11,6 +12,7 @@ import httpx
 from localkpay.config import SandboxConfig
 from localkpay.core.db import dumps_json
 from localkpay.webhooks.signer import (
+    corrupt_signature_value,
     sign_toss_webhook,
     verify_nicepay_webhook,
     verify_portone_webhook,
@@ -494,6 +496,14 @@ async def test_portone_verify_malformed_whsec_secret_returns_invalid(
     assert non_ascii_resp.json()["valid"] is False
 
 
+def test_corrupt_signature_value_invalidates_case_insensitive_hex() -> None:
+    for suffix in ("a", "A", "0", "1", "f", "F", "="):
+        orig = "deadbeef" * 7 + "1234567" + suffix
+        corrupted = corrupt_signature_value(orig)
+        assert corrupted != orig
+        assert corrupted.lower() != orig.lower()
+
+
 async def test_webhook_delivery_replay_not_found_and_dashboard_ui(
     client: httpx.AsyncClient,
 ) -> None:
@@ -575,6 +585,15 @@ async def test_webhook_delivery_replay_e2e_toss_portone_nicepay(
         headers=replayed_msg.headers,
         secret=sandbox_config.webhook_secret,
     ).valid
+
+    # Concurrent replays for the same event must receive distinct attempt numbers
+    webhook_receiver.clear()
+    c1, c2 = await asyncio.gather(
+        client.post(f"/_sandbox/webhooks/deliveries/{orig_id}/replay"),
+        client.post(f"/_sandbox/webhooks/deliveries/{orig_id}/replay"),
+    )
+    assert c1.status_code == 200 and c2.status_code == 200
+    assert sorted([c1.json()["delivery"]["attempt"], c2.json()["delivery"]["attempt"]]) == [4, 5]
 
     # 2. PortOne: failed delivery (unreachable URL) -> replay with url override succeeds
     await client.post(

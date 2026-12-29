@@ -174,11 +174,15 @@ def verify_portone_webhook(
 
 
 def corrupt_signature_value(sig_header: str) -> str:
-    """Flip the last character of a signature header to simulate tampering."""
+    """Flip the last character of a signature value to simulate tampering.
+
+    Uses '0'/'1' so the mutated value differs both case-sensitively (Base64)
+    and case-insensitively (hex SHA-256 such as NicePayments).
+    """
     if not sig_header:
         return "v1:corrupted"
     last = sig_header[-1]
-    flipped = "A" if last != "A" else "B"
+    flipped = "0" if last != "0" else "1"
     return sig_header[:-1] + flipped
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta, timezone
@@ -29,6 +30,28 @@ class WebhookDispatcher:
     def __init__(self, db: Database, config: SandboxConfig) -> None:
         self._db = db
         self._config = config
+        self._attempt_lock = threading.Lock()
+        self._allocated_attempts: dict[tuple[str, str], int] = {}
+
+    def _allocate_next_attempt(
+        self, provider: str, event_id: str, base_attempt: int
+    ) -> int:
+        key = (provider, event_id)
+        with self._attempt_lock:
+            max_row = self._db.fetchone(
+                "SELECT MAX(attempt) AS max_attempt FROM webhook_deliveries "
+                "WHERE provider = ? AND event_id = ?",
+                (provider, event_id),
+            )
+            db_max = (
+                int(max_row["max_attempt"])
+                if max_row and max_row["max_attempt"] is not None
+                else 0
+            )
+            prev_allocated = self._allocated_attempts.get(key, 0)
+            next_attempt = max(base_attempt, db_max, prev_allocated) + 1
+            self._allocated_attempts[key] = next_attempt
+            return next_attempt
 
     def _find_payment(self, provider: str, payment_ref: str) -> dict[str, Any]:
         row = self._db.fetchone(
@@ -405,17 +428,9 @@ class WebhookDispatcher:
         orig_headers_raw = loads_json(row.get("request_headers_json"))
         headers: dict[str, str] = {str(k): str(v) for k, v in orig_headers_raw.items()}
 
-        max_row = self._db.fetchone(
-            "SELECT MAX(attempt) AS max_attempt FROM webhook_deliveries "
-            "WHERE provider = ? AND event_id = ?",
-            (provider, event_id),
+        next_attempt = self._allocate_next_attempt(
+            provider, event_id, int(row.get("attempt") or 1)
         )
-        prev_max = (
-            int(max_row["max_attempt"])
-            if max_row and max_row["max_attempt"] is not None
-            else 0
-        )
-        next_attempt = max(int(row.get("attempt") or 1), prev_max) + 1
 
         if resign:
             if provider == "nicepay":
