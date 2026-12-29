@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -374,6 +375,7 @@ class WebhookDispatcher:
                         headers=headers,
                         raw_body=raw_body,
                         attempt=attempt_idx + 1,
+                        timeout_sec=effective_timeout,
                     )
                     results.append(delivery)
 
@@ -473,6 +475,7 @@ class WebhookDispatcher:
                 headers=headers,
                 raw_body=raw_body,
                 attempt=next_attempt,
+                timeout_sec=effective_timeout,
             )
 
     def _build_headers(
@@ -541,6 +544,7 @@ class WebhookDispatcher:
         headers: dict[str, str],
         raw_body: str,
         attempt: int,
+        timeout_sec: float | None = None,
     ) -> dict[str, Any]:
         delivery_id = f"whd_{uuid.uuid4().hex[:14]}"
         created_at = now_utc_iso()
@@ -549,12 +553,25 @@ class WebhookDispatcher:
         response_body: str | None = None
         error_msg: str | None = None
         success = False
+        cancelled = False
 
         try:
-            resp = await http.post(target_url, content=raw_body.encode("utf-8"), headers=headers)
+            post_coro = http.post(
+                target_url, content=raw_body.encode("utf-8"), headers=headers
+            )
+            resp = (
+                await asyncio.wait_for(post_coro, timeout=timeout_sec)
+                if timeout_sec is not None
+                else await post_coro
+            )
             response_status = resp.status_code
             response_body = resp.text[:2000]
             success = 200 <= resp.status_code < 300
+        except asyncio.CancelledError:
+            cancelled = True
+            error_msg = "Webhook delivery cancelled before response (server shutting down)"
+        except TimeoutError:
+            error_msg = f"Webhook delivery timed out after {timeout_sec:g}s"
         except Exception as exc:
             error_msg = str(exc)
 
@@ -586,6 +603,9 @@ class WebhookDispatcher:
                     created_at,
                 ),
             )
+
+        if cancelled:
+            raise asyncio.CancelledError
 
         return {
             "id": delivery_id,

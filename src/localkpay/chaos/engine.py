@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import sqlite3
 import uuid
 from typing import Any
 
@@ -17,33 +18,40 @@ class ChaosEngine:
     def __init__(self, db: Database) -> None:
         self._db = db
 
-    def add_rule(self, rule: FaultRuleCreate) -> FaultRule:
+    def add_rule(
+        self,
+        rule: FaultRuleCreate,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> FaultRule:
         rule_id = f"flt_{uuid.uuid4().hex[:12]}"
         created_at = now_utc_iso()
         method_norm = rule.method.upper() if rule.method else None
         provider_norm = rule.provider.lower() if rule.provider else None
-        with self._db.transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO fault_rules (
-                    id, path, method, provider, mode, status_code,
-                    delay_ms, times, hit_count, error_code, error_message, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-                """,
-                (
-                    rule_id,
-                    rule.path,
-                    method_norm,
-                    provider_norm,
-                    rule.mode,
-                    rule.status_code,
-                    rule.delay_ms,
-                    rule.times,
-                    rule.error_code,
-                    rule.error_message,
-                    created_at,
-                ),
-            )
+        params = (
+            rule_id,
+            rule.path,
+            method_norm,
+            provider_norm,
+            rule.mode,
+            rule.status_code,
+            rule.delay_ms,
+            rule.times,
+            rule.error_code,
+            rule.error_message,
+            created_at,
+        )
+        sql = """
+            INSERT INTO fault_rules (
+                id, path, method, provider, mode, status_code,
+                delay_ms, times, hit_count, error_code, error_message, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+        """
+        if conn is not None:
+            conn.execute(sql, params)
+        else:
+            with self._db.transaction() as tx_conn:
+                tx_conn.execute(sql, params)
         return FaultRule(
             id=rule_id,
             path=rule.path,
@@ -61,7 +69,7 @@ class ChaosEngine:
 
     def list_rules(self) -> list[FaultRule]:
         rows = self._db.fetchall(
-            "SELECT * FROM fault_rules ORDER BY created_at ASC, id ASC"
+            "SELECT * FROM fault_rules ORDER BY rowid ASC"
         )
         return [self._row_to_rule(r) for r in rows]
 
@@ -77,7 +85,7 @@ class ChaosEngine:
 
         with self._db.transaction() as conn:
             rows = conn.execute(
-                "SELECT * FROM fault_rules ORDER BY created_at ASC, id ASC"
+                "SELECT * FROM fault_rules ORDER BY rowid ASC"
             ).fetchall()
             for row in rows:
                 rule = self._row_to_rule(dict(row))
