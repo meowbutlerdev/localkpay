@@ -618,11 +618,18 @@
     };
     const WEBHOOK_PROVIDERS = new Set(["toss", "portone", "nicepay"]);
 
+    const INSPECTOR_PAGE_SIZE = 200;
     let paymentFilter = "all";
     let requestFilter = "all";
     let requestSearch = "";
+    let requestOffset = 0;
+    let requestMatchedTotal = 0;
+    let requestSearchTimer = null;
     let idempotencyFilter = "all";
     let idempotencySearch = "";
+    let idempotencyOffset = 0;
+    let idempotencyMatchedTotal = 0;
+    let idempotencySearchTimer = null;
     let autoRefreshEnabled = true;
     let pollTimer = null;
     let lastSnapshotHash = "";
@@ -1143,39 +1150,90 @@
       try { return JSON.parse(raw); } catch { return raw; }
     }
 
+    function buildInspectorUrl(basePath, filter, search, offset) {
+      const params = new URLSearchParams();
+      params.set("limit", String(INSPECTOR_PAGE_SIZE));
+      params.set("offset", String(offset));
+      if (filter !== "all") params.set("provider", filter);
+      const q = search.trim();
+      if (q) params.set("q", q);
+      return `${basePath}?${params.toString()}`;
+    }
+
+    async function fetchRequestsPage() {
+      const res = await fetch(
+        buildInspectorUrl("/_sandbox/requests", requestFilter, requestSearch, requestOffset)
+      );
+      const rows = await res.json();
+      const totalHdr = parseInt(res.headers.get("X-Total-Count") || "", 10);
+      cachedRequests = rows;
+      requestMatchedTotal = Number.isFinite(totalHdr) ? totalHdr : rows.length;
+      renderRequestsBody();
+    }
+
+    async function fetchIdempotencyPage() {
+      const res = await fetch(
+        buildInspectorUrl("/_sandbox/idempotency", idempotencyFilter, idempotencySearch, idempotencyOffset)
+      );
+      const rows = await res.json();
+      const totalHdr = parseInt(res.headers.get("X-Total-Count") || "", 10);
+      cachedIdempotency = rows;
+      idempotencyMatchedTotal = Number.isFinite(totalHdr) ? totalHdr : rows.length;
+      renderIdempotencyBody();
+    }
+
     function setRequestFilter(prov) {
       requestFilter = prov;
+      requestOffset = 0;
       renderRequests();
+      fetchRequestsPage();
     }
 
     function onRequestSearchInput(val) {
       requestSearch = val;
-      renderRequestsBody();
+      requestOffset = 0;
+      if (requestSearchTimer) clearTimeout(requestSearchTimer);
+      requestSearchTimer = setTimeout(() => { fetchRequestsPage(); }, 200);
+    }
+
+    function pageRequests(delta) {
+      const next = Math.max(0, requestOffset + delta * INSPECTOR_PAGE_SIZE);
+      if (next >= requestMatchedTotal && delta > 0) return;
+      requestOffset = next;
+      fetchRequestsPage();
+    }
+
+    function renderPaginationBar(offset, count, matchedTotal, allTotal, pageFnName) {
+      const start = count > 0 ? offset + 1 : 0;
+      const end = offset + count;
+      const hasPrev = offset > 0;
+      const hasNext = end < matchedTotal;
+      return `
+        <div class="control-bar" style="justify-content:space-between; border-top:1px solid var(--border); border-bottom:none;">
+          <span class="section-hint">서버 전체 검색 기준 · 표시 ${start}–${end}건 / 일치 ${matchedTotal.toLocaleString()}건 (전체 ${allTotal.toLocaleString()}건, 페이지당 ${INSPECTOR_PAGE_SIZE}건)</span>
+          <div class="inline-actions">
+            <button class="sm" ${hasPrev ? "" : "disabled"} onclick="${pageFnName}(-1)">← 최신 ${INSPECTOR_PAGE_SIZE}건</button>
+            <button class="sm" ${hasNext ? "" : "disabled"} onclick="${pageFnName}(1)">이전 기록 ${INSPECTOR_PAGE_SIZE}건 →</button>
+          </div>
+        </div>`;
     }
 
     function renderRequestsBody() {
       const wrap = document.getElementById("requests-table-wrap");
       if (!wrap) return;
-      const allList = cachedRequests || [];
-      const q = requestSearch.trim().toLowerCase();
-      const indexed = allList
-        .map((r, realIdx) => ({ r, realIdx }))
-        .filter(({ r }) => requestFilter === "all" || r.provider === requestFilter)
-        .filter(({ r }) => {
-          if (!q) return true;
-          return (
-            String(r.path || "").toLowerCase().includes(q) ||
-            String(r.idempotency_key || "").toLowerCase().includes(q) ||
-            String(r.method || "").toLowerCase().includes(q)
-          );
-        });
+      const rowsList = cachedRequests || [];
+      const allTotal = Number(cachedState.requests_count ?? requestMatchedTotal);
+      const isFiltered = requestFilter !== "all" || requestSearch.trim().length > 0;
 
-      if (!indexed.length) {
-        wrap.innerHTML = `<div class="empty">${allList.length ? "조건에 맞는 요청 로그가 없습니다." : "기록된 PG API 요청이 없습니다. 앱에서 결제를 요청하면 요청 헤더와 본문이 자동으로 기록됩니다."}</div>`;
+      if (!rowsList.length) {
+        const msg = allTotal > 0 && isFiltered
+          ? "조건에 맞는 요청 로그가 없습니다."
+          : "기록된 PG API 요청이 없습니다. 앱에서 결제를 요청하면 요청 헤더와 본문이 자동으로 기록됩니다.";
+        wrap.innerHTML = `<div class="empty">${msg}</div>${allTotal > 0 ? renderPaginationBar(requestOffset, 0, requestMatchedTotal, allTotal, "pageRequests") : ""}`;
         return;
       }
 
-      const rows = indexed.map(({ r, realIdx }) => {
+      const rows = rowsList.map((r, realIdx) => {
         const st = Number(r.status_code || 0);
         const stCls = st >= 500 ? "badge-err" : st >= 400 ? "badge-warn" : "badge-ok";
         let idemCell = `<span style="color:var(--muted)">-</span>`;
@@ -1213,25 +1271,25 @@
             </tr>
           </thead>
           <tbody>${rows}</tbody>
-        </table>`;
+        </table>
+        ${renderPaginationBar(requestOffset, rowsList.length, requestMatchedTotal, allTotal, "pageRequests")}`;
     }
 
     function renderRequests() {
       const el = document.getElementById("panel-requests");
-      const allList = cachedRequests || [];
-      document.getElementById("cnt-requests").textContent = allList.length;
+      const allTotal = Number(cachedState.requests_count ?? requestMatchedTotal);
+      document.getElementById("cnt-requests").textContent = allTotal;
 
       const providers = ["all", "toss", "portone", "nicepay", "kakaopay", "naverpay"];
       const filterButtons = providers.map(pr => {
-        const cnt = pr === "all" ? allList.length : allList.filter(x => x.provider === pr).length;
-        const label = pr === "all" ? `전체 (${cnt})` : `${pr} (${cnt})`;
+        const label = pr === "all" ? "전체" : pr;
         return `<button class="pill ${requestFilter === pr ? "active" : ""}" onclick="setRequestFilter('${pr}')">${label}</button>`;
       }).join("");
 
       el.innerHTML = `
         <div class="filter-bar">
           ${filterButtons}
-          <input id="req-search" class="mono-input" type="text" value="${escapeHtml(requestSearch)}" placeholder="경로 또는 Idempotency-Key 검색" oninput="onRequestSearchInput(this.value)" style="margin-left:auto; min-width:220px;" />
+          <input id="req-search" class="mono-input" type="text" value="${escapeHtml(requestSearch)}" placeholder="경로 또는 Idempotency-Key 서버 검색" oninput="onRequestSearchInput(this.value)" style="margin-left:auto; min-width:240px;" />
         </div>
         <div id="requests-table-wrap"></div>`;
       renderRequestsBody();
@@ -1268,36 +1326,41 @@
 
     function setIdempotencyFilter(prov) {
       idempotencyFilter = prov;
+      idempotencyOffset = 0;
       renderIdempotency();
+      fetchIdempotencyPage();
     }
 
     function onIdempotencySearchInput(val) {
       idempotencySearch = val;
-      renderIdempotencyBody();
+      idempotencyOffset = 0;
+      if (idempotencySearchTimer) clearTimeout(idempotencySearchTimer);
+      idempotencySearchTimer = setTimeout(() => { fetchIdempotencyPage(); }, 200);
+    }
+
+    function pageIdempotency(delta) {
+      const next = Math.max(0, idempotencyOffset + delta * INSPECTOR_PAGE_SIZE);
+      if (next >= idempotencyMatchedTotal && delta > 0) return;
+      idempotencyOffset = next;
+      fetchIdempotencyPage();
     }
 
     function renderIdempotencyBody() {
       const wrap = document.getElementById("idempotency-table-wrap");
       if (!wrap) return;
-      const allList = cachedIdempotency || [];
-      const q = idempotencySearch.trim().toLowerCase();
-      const indexed = allList
-        .map((item, realIdx) => ({ item, realIdx }))
-        .filter(({ item }) => idempotencyFilter === "all" || item.provider === idempotencyFilter)
-        .filter(({ item }) => {
-          if (!q) return true;
-          return (
-            String(item.idempotency_key || "").toLowerCase().includes(q) ||
-            String(item.endpoint || "").toLowerCase().includes(q)
-          );
-        });
+      const rowsList = cachedIdempotency || [];
+      const allTotal = Number(cachedState.idempotency_count ?? idempotencyMatchedTotal);
+      const isFiltered = idempotencyFilter !== "all" || idempotencySearch.trim().length > 0;
 
-      if (!indexed.length) {
-        wrap.innerHTML = `<div class="empty">${allList.length ? "조건에 맞는 Idempotency-Key 이력이 없습니다." : "저장된 Idempotency-Key 이력이 없습니다. POST 요청에 <code>Idempotency-Key</code> 헤더를 포함해 호출하면 여기에 기록됩니다."}</div>`;
+      if (!rowsList.length) {
+        const msg = allTotal > 0 && isFiltered
+          ? "조건에 맞는 Idempotency-Key 이력이 없습니다."
+          : "저장된 Idempotency-Key 이력이 없습니다. POST 요청에 <code>Idempotency-Key</code> 헤더를 포함해 호출하면 여기에 기록됩니다.";
+        wrap.innerHTML = `<div class="empty">${msg}</div>${allTotal > 0 ? renderPaginationBar(idempotencyOffset, 0, idempotencyMatchedTotal, allTotal, "pageIdempotency") : ""}`;
         return;
       }
 
-      const rows = indexed.map(({ item, realIdx }) => {
+      const rows = rowsList.map((item, realIdx) => {
         const st = Number(item.status_code || 0);
         const stCls = st >= 500 ? "badge-err" : st >= 400 ? "badge-warn" : "badge-ok";
         const replays = Number(item.replay_count || 0);
@@ -1328,25 +1391,25 @@
             </tr>
           </thead>
           <tbody>${rows}</tbody>
-        </table>`;
+        </table>
+        ${renderPaginationBar(idempotencyOffset, rowsList.length, idempotencyMatchedTotal, allTotal, "pageIdempotency")}`;
     }
 
     function renderIdempotency() {
       const el = document.getElementById("panel-idempotency");
-      const allList = cachedIdempotency || [];
-      document.getElementById("cnt-idempotency").textContent = allList.length;
+      const allTotal = Number(cachedState.idempotency_count ?? idempotencyMatchedTotal);
+      document.getElementById("cnt-idempotency").textContent = allTotal;
 
       const providers = ["all", "toss", "portone", "nicepay", "kakaopay", "naverpay"];
       const filterButtons = providers.map(pr => {
-        const cnt = pr === "all" ? allList.length : allList.filter(x => x.provider === pr).length;
-        const label = pr === "all" ? `전체 (${cnt})` : `${pr} (${cnt})`;
+        const label = pr === "all" ? "전체" : pr;
         return `<button class="pill ${idempotencyFilter === pr ? "active" : ""}" onclick="setIdempotencyFilter('${pr}')">${label}</button>`;
       }).join("");
 
       el.innerHTML = `
         <div class="filter-bar">
           ${filterButtons}
-          <input id="idem-search" class="mono-input" type="text" value="${escapeHtml(idempotencySearch)}" placeholder="Idempotency-Key 또는 엔드포인트 검색" oninput="onIdempotencySearchInput(this.value)" style="margin-left:auto; min-width:220px;" />
+          <input id="idem-search" class="mono-input" type="text" value="${escapeHtml(idempotencySearch)}" placeholder="Idempotency-Key 또는 엔드포인트 서버 검색" oninput="onIdempotencySearchInput(this.value)" style="margin-left:auto; min-width:240px;" />
         </div>
         <div id="idempotency-table-wrap"></div>`;
       renderIdempotencyBody();
@@ -1379,20 +1442,27 @@
       const [sRes, dRes, rRes, iRes] = await Promise.all([
         fetch("/_sandbox/state"),
         fetch("/_sandbox/webhooks/deliveries"),
-        fetch("/_sandbox/requests"),
-        fetch("/_sandbox/idempotency")
+        fetch(buildInspectorUrl("/_sandbox/requests", requestFilter, requestSearch, requestOffset)),
+        fetch(buildInspectorUrl("/_sandbox/idempotency", idempotencyFilter, idempotencySearch, idempotencyOffset))
       ]);
       const nextState = await sRes.json();
       const nextDeliveries = await dRes.json();
       const nextRequests = await rRes.json();
       const nextIdempotency = await iRes.json();
-      const nextHash = JSON.stringify([nextState, nextDeliveries, nextRequests, nextIdempotency]);
+      const nextReqTotal = parseInt(rRes.headers.get("X-Total-Count") || "", 10);
+      const nextIdemTotal = parseInt(iRes.headers.get("X-Total-Count") || "", 10);
+      const nextHash = JSON.stringify([
+        nextState, nextDeliveries, nextRequests, nextIdempotency,
+        nextReqTotal, nextIdemTotal
+      ]);
       if (!forceRender && nextHash === lastSnapshotHash) return;
       lastSnapshotHash = nextHash;
       cachedState = nextState;
       cachedDeliveries = nextDeliveries;
       cachedRequests = nextRequests;
       cachedIdempotency = nextIdempotency;
+      requestMatchedTotal = Number.isFinite(nextReqTotal) ? nextReqTotal : nextRequests.length;
+      idempotencyMatchedTotal = Number.isFinite(nextIdemTotal) ? nextIdemTotal : nextIdempotency.length;
       renderStats();
       renderPayments();
       renderFaults();

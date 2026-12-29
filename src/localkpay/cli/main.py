@@ -13,6 +13,7 @@ import typer
 import uvicorn
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from localkpay import __version__
 from localkpay.app import create_app
@@ -781,12 +782,12 @@ def inspect(
             if r.get("idempotency_outcome"):
                 idem_cell = f"{idem_cell} ({r['idempotency_outcome']})"
             table.add_row(
-                str(r["provider"]),
-                f"{r['method']} {r['path']}",
-                str(r["status_code"]),
-                idem_cell,
-                str(r.get("fault_mode") or "-"),
-                f"{r.get('duration_ms', 0)}ms",
+                Text(str(r["provider"])),
+                Text(f"{r['method']} {r['path']}"),
+                Text(str(r["status_code"])),
+                Text(idem_cell),
+                Text(str(r.get("fault_mode") or "-")),
+                Text(f"{r.get('duration_ms', 0)}ms"),
             )
         console.print(table)
         return
@@ -809,11 +810,11 @@ def inspect(
         table.add_column("Replay / Conflict")
         for item in data:
             table.add_row(
-                str(item["provider"]),
-                str(item["idempotency_key"]),
-                str(item["endpoint"]),
-                str(item["status_code"]),
-                f"{item.get('replay_count', 0)} / {item.get('conflict_count', 0)}",
+                Text(str(item["provider"])),
+                Text(str(item["idempotency_key"])),
+                Text(str(item["endpoint"])),
+                Text(str(item["status_code"])),
+                Text(f"{item.get('replay_count', 0)} / {item.get('conflict_count', 0)}"),
             )
         console.print(table)
         return
@@ -837,11 +838,11 @@ def inspect(
         table.add_column("Attempt")
         for d in data:
             table.add_row(
-                str(d["id"]),
-                str(d["provider"]),
-                str(d["event_type"]),
-                str(d["response_status"]),
-                str(d["attempt"]),
+                Text(str(d["id"])),
+                Text(str(d["provider"])),
+                Text(str(d["event_type"])),
+                Text(str(d["response_status"])),
+                Text(str(d["attempt"])),
             )
         console.print(table)
         return
@@ -860,11 +861,11 @@ def inspect(
     table.add_column("Balance / Total")
     for p in data.get("payments", []):
         table.add_row(
-            str(p["provider"]),
-            str(p["order_id"]),
-            str(p["payment_key"]),
-            str(p["status"]),
-            f"{p['balance_amount']:,} / {p['total_amount']:,}",
+            Text(str(p["provider"])),
+            Text(str(p["order_id"])),
+            Text(str(p["payment_key"])),
+            Text(str(p["status"])),
+            Text(f"{p['balance_amount']:,} / {p['total_amount']:,}"),
         )
     console.print(table)
 

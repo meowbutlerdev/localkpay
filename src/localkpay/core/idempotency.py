@@ -148,13 +148,13 @@ class IdempotencyStore:
                 ),
             )
 
-    def list_records(
+    def _build_filter_clause(
         self,
         *,
         provider: str | None = None,
         idempotency_key: str | None = None,
-        limit: int = 200,
-    ) -> list[dict[str, Any]]:
+        q: str | None = None,
+    ) -> tuple[str, list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if provider:
@@ -163,10 +163,48 @@ class IdempotencyStore:
         if idempotency_key:
             clauses.append("idempotency_key = ?")
             params.append(idempotency_key)
+        if q:
+            like = f"%{q.lower()}%"
+            clauses.append("(LOWER(idempotency_key) LIKE ? OR LOWER(endpoint) LIKE ?)")
+            params.extend([like, like])
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.append(limit)
+        return where_sql, params
+
+    def count_records(
+        self,
+        *,
+        provider: str | None = None,
+        idempotency_key: str | None = None,
+        q: str | None = None,
+    ) -> int:
+        where_sql, params = self._build_filter_clause(
+            provider=provider,
+            idempotency_key=idempotency_key,
+            q=q,
+        )
+        row = self._db.fetchone(
+            f"SELECT COUNT(*) AS cnt FROM idempotency_records {where_sql}",
+            tuple(params),
+        )
+        return int(row["cnt"]) if row else 0
+
+    def list_records(
+        self,
+        *,
+        provider: str | None = None,
+        idempotency_key: str | None = None,
+        q: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        where_sql, params = self._build_filter_clause(
+            provider=provider,
+            idempotency_key=idempotency_key,
+            q=q,
+        )
+        params.extend([limit, offset])
         rows = self._db.fetchall(
-            f"SELECT * FROM idempotency_records {where_sql} ORDER BY rowid DESC LIMIT ?",
+            f"SELECT * FROM idempotency_records {where_sql} ORDER BY rowid DESC LIMIT ? OFFSET ?",
             tuple(params),
         )
         result: list[dict[str, Any]] = []

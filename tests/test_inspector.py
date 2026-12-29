@@ -5,7 +5,10 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 from typer.testing import CliRunner
@@ -222,3 +225,220 @@ def test_cli_inspect_idempotency_key_requires_requests_or_idempotency_view() -> 
         assert payload["ok"] is False
         assert "--idempotency-key" in payload["error"]["cause"]
         assert "--requests" in payload["error"]["recovery"]
+
+
+async def test_request_logs_redact_sensitive_headers_and_card_fields(
+    client: httpx.AsyncClient,
+) -> None:
+    nicepay_token = base64.b64encode(
+        b"S2_test_nicepay_client:test_nicepay_secret_localkpay"
+    ).decode()
+    res = await client.post(
+        "/nicepay/v1/subscribe/regist",
+        headers={
+            "Authorization": f"Basic {nicepay_token}",
+            "Idempotency-Key": "idem-redact-1",
+            "X-Naver-Client-Secret": "super-secret-value",
+        },
+        json={
+            "orderId": "ord-redact-1",
+            "cardNo": "4111222233334444",
+            "expYear": "29",
+            "expMonth": "12",
+            "idNo": "900101",
+            "cardPw": "12",
+        },
+    )
+    assert res.status_code == 200
+
+    logs = (
+        await client.get("/_sandbox/requests", params={"idempotency_key": "idem-redact-1"})
+    ).json()
+    assert len(logs) == 1
+    hdrs = {k.lower(): v for k, v in logs[0]["request_headers"].items()}
+    assert hdrs["authorization"] == "Basic [REDACTED]"
+    assert hdrs["x-naver-client-secret"] == "[REDACTED]"
+    assert nicepay_token not in logs[0]["request_headers"].get("authorization", "")
+
+    body = json.loads(logs[0]["request_body"])
+    assert body["cardNo"] == "[REDACTED]"
+    assert body["cardPw"] == "[REDACTED]"
+    assert body["idNo"] == "[REDACTED]"
+    assert body["orderId"] == "ord-redact-1"
+
+    idem = (
+        await client.get("/_sandbox/idempotency", params={"idempotency_key": "idem-redact-1"})
+    ).json()
+    assert len(idem) == 1
+    idem_hdrs = {k.lower(): v for k, v in idem[0]["request_headers"].items()}
+    assert idem_hdrs["authorization"] == "Basic [REDACTED]"
+    assert idem_hdrs["x-naver-client-secret"] == "[REDACTED]"
+
+
+async def test_log_persistence_failure_does_not_fail_committed_payment() -> None:
+    from unittest.mock import patch
+
+    from localkpay.app import create_app
+
+    app = create_app()
+    orig_tx = app.state.db.transaction
+
+    class _FailOnRequestLogConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def execute(self, sql: str, params: Any = ()) -> Any:
+            if "INSERT INTO request_logs" in sql:
+                raise sqlite3.OperationalError("disk I/O error")
+            return self._inner.execute(sql, params)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    @contextmanager
+    def _fail_on_log_tx() -> Iterator[Any]:
+        with orig_tx() as conn:
+            yield _FailOnRequestLogConn(conn)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        with patch.object(app.state.db, "transaction", side_effect=_fail_on_log_tx):
+            res = await ac.post(
+                "/v1/payments/confirm",
+                headers={"Authorization": _toss_auth_header()},
+                json={"paymentKey": "tgen_logfail_1", "orderId": "ord_logfail_1", "amount": 5000},
+            )
+        assert res.status_code == 200
+        state = (await ac.get("/_sandbox/state")).json()
+        assert len(state["payments"]) == 1
+        assert state["payments"][0]["status"] == "DONE"
+    app.state.db.close()
+
+
+async def test_unhandled_exception_is_logged_as_500() -> None:
+    from localkpay.app import create_app
+
+    app = create_app()
+
+    @app.get("/v1/boom")
+    async def _boom() -> dict[str, str]:
+        raise RuntimeError("simulated crash")
+
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        res = await ac.get("/v1/boom")
+        assert res.status_code == 500
+        logs = (await ac.get("/_sandbox/requests", params={"q": "boom"})).json()
+        assert len(logs) == 1
+        assert logs[0]["status_code"] == 500
+        assert "simulated crash" in logs[0]["response_body"]
+    app.state.db.close()
+
+
+async def test_early_fault_does_not_wait_for_slow_non_idempotent_body() -> None:
+    import asyncio
+    import time
+
+    from localkpay.app import create_app
+
+    app = create_app()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        await ac.post(
+            "/_sandbox/faults",
+            json={
+                "path": "/v1/payments/confirm",
+                "mode": "timeout",
+                "status_code": 504,
+                "delay_ms": 10,
+                "times": 1,
+            },
+        )
+
+        async def _slow_body() -> AsyncIterator[bytes]:
+            await asyncio.sleep(0.35)
+            yield b'{"paymentKey":"tgen_slow","orderId":"ord_slow","amount":1000}'
+
+        started = time.perf_counter()
+        res = await ac.post(
+            "/v1/payments/confirm",
+            headers={
+                "Authorization": _toss_auth_header(),
+                "Content-Type": "application/json",
+            },
+            content=_slow_body(),
+        )
+        elapsed = time.perf_counter() - started
+        assert res.status_code == 504
+        assert res.headers.get("X-Localkpay-Fault") == "timeout"
+        assert elapsed < 0.25
+    app.state.db.close()
+
+
+async def test_server_side_search_and_pagination_beyond_page_size(
+    client: httpx.AsyncClient,
+) -> None:
+    # Seed 5 requests (1 nicepay + 4 toss) and verify offset/limit/q/X-Total-Count
+    nicepay_token = base64.b64encode(
+        b"S2_test_nicepay_client:test_nicepay_secret_localkpay"
+    ).decode()
+    await client.post(
+        "/nicepay/v1/subscribe/regist",
+        headers={
+            "Authorization": f"Basic {nicepay_token}",
+            "Idempotency-Key": "old-nicepay-key",
+        },
+        json={"orderId": "ord-np-1", "cardNo": "4111222233334444"},
+    )
+    for idx in range(4):
+        await client.post(
+            "/v1/payments/confirm",
+            headers={
+                "Authorization": _toss_auth_header(),
+                "Idempotency-Key": f"toss-key-{idx}",
+            },
+            json={
+                "paymentKey": f"tgen_pg_{idx}",
+                "orderId": f"ord_pg_{idx}",
+                "amount": 1000 + idx,
+            },
+        )
+
+    page1 = await client.get("/_sandbox/requests", params={"limit": 2, "offset": 0})
+    assert page1.headers.get("X-Total-Count") == "5"
+    assert len(page1.json()) == 2
+
+    page3 = await client.get("/_sandbox/requests", params={"limit": 2, "offset": 4})
+    assert page3.headers.get("X-Total-Count") == "5"
+    assert len(page3.json()) == 1
+    assert page3.json()[0]["provider"] == "nicepay"
+
+    filtered = await client.get("/_sandbox/requests", params={"q": "old-nicepay"})
+    assert filtered.headers.get("X-Total-Count") == "1"
+    assert filtered.json()[0]["idempotency_key"] == "old-nicepay-key"
+
+    idem_q = await client.get(
+        "/_sandbox/idempotency", params={"q": "old-nicepay", "limit": 1, "offset": 0}
+    )
+    assert idem_q.headers.get("X-Total-Count") == "1"
+    assert idem_q.json()[0]["idempotency_key"] == "old-nicepay-key"
+
+
+def test_cli_inspect_tables_escape_rich_markup_keys(live_sandbox_url: str) -> None:
+    res = httpx.post(
+        f"{live_sandbox_url}/v1/payments/confirm",
+        headers={
+            "Authorization": _toss_auth_header(),
+            "Idempotency-Key": "[/trace]",
+        },
+        json={"paymentKey": "tgen_markup_1", "orderId": "ord_markup_1", "amount": 5000},
+    )
+    assert res.status_code == 200
+
+    for flag in ("--requests", "--idempotency"):
+        result = runner.invoke(
+            cli_app,
+            ["inspect", flag, "--idempotency-key", "[/trace]", "--server", live_sandbox_url],
+        )
+        assert result.exit_code == 0, result.stdout
+        assert "[/trace]" in result.stdout
