@@ -12,7 +12,7 @@ description: >
 ## Install & Prerequisites
 - **Runtime:** Python 3.12+ (or Docker via `ghcr.io/meowbutlerdev/localkpay:latest`).
 - **Install:** `pip install localkpay` (or zero-install via `uvx localkpay serve`).
-- **Required Env / Config:** Point your app's PG `BASE_URL` to `http://localhost:8787` (NicePay uses `/nicepay`; optional aliases: `/toss`, `/portone`, `/kakaopay`, `/naverpay`). Server env vars: `LOCALKPAY_PORT` (`8787`), `LOCALKPAY_DB_PATH` (`memory`), `LOCALKPAY_WEBHOOK_URL`, `LOCALKPAY_AUTO_WEBHOOK`, `LOCALKPAY_CORS_ORIGINS`.
+- **Required Env / Config:** Point your app's PG `BASE_URL` to `http://localhost:8787` (NicePay uses `/nicepay`; optional aliases: `/toss`, `/portone`, `/kakaopay`, `/naverpay`). Server env vars: `LOCALKPAY_PORT` (`8787`), `LOCALKPAY_DB_PATH` (`memory`), `LOCALKPAY_WEBHOOK_URL`, `LOCALKPAY_AUTO_WEBHOOK`, `LOCALKPAY_CORS_ORIGINS`, `LOCALKPAY_WEBHOOK_ALLOWED_HOSTS`.
 
 ## Quick Start (Golden Path)
 Use this minimal canonical pattern as the default starting point:
@@ -31,7 +31,7 @@ Focus on the 80% most-used entry points:
 
 | Symbol / Command | Purpose | Key Options / Notes |
 | :--- | :--- | :--- |
-| `localkpay serve` | Starts FastAPI PG & webhook sandbox server | `--port 8787`, `--db ./sandbox.db`, `--webhook-url <URL>`, `--auto-webhook`, `--cors-origins <URLS>`, `--config <scenario.yaml>` |
+| `localkpay serve` | Starts FastAPI PG & webhook sandbox server | `--port 8787`, `--db ./sandbox.db`, `--webhook-url <URL>`, `--auto-webhook`, `--cors-origins <URLS>`, `--webhook-allowed-hosts <HOSTS>`, `--config <scenario.yaml>` |
 | `localkpay seed` | Pre-seeds a payment record | `--provider <toss\|portone\|nicepay\|kakaopay\|naverpay>`, `--amount`, `--order-id`, `--status`, `--json` |
 | `localkpay reset` | Clears payments, faults, and webhook deliveries | `--json`; run before each isolated test scenario |
 | `localkpay fault add` | Injects deterministic network/PG faults | `--path "/v1/payments/confirm"`, `--mode <delay\|http_error\|timeout\|commit_then_fail>`, `--status 504`, `--times 1`, `--json` |
@@ -56,7 +56,8 @@ Focus on the 80% most-used entry points:
 - **Do NOT** re-serialize webhook JSON before HMAC verification — **Use** the exact raw UTF-8 request bytes when verifying signatures.
 - **Do NOT** send `Authorization: KakaoAK ...` for KakaoPay v1 — **Use** `Authorization: SECRET_KEY test_kakaopay_secret_localkpay`.
 - **Do NOT** reuse a KakaoPay `pg_token` or NaverPay `paymentId` after approval (returns `400`), or reuse an `Idempotency-Key` with a different payload (returns `409 Conflict`) — **Use** a fresh token/key per distinct request.
-- **Gotcha:** NicePayments v1 is mounted only under `/nicepay/v1/...` (not root `/v1/...`) to avoid colliding with Toss v2, and the default DB is in-memory (`:memory:`) so state resets on server restart unless `--db` is set.
+- **Do NOT** trigger mock checkout state transitions via `GET /_mock/...?...` — **Use** `POST` with form field `action=approve|cancel|fail` (`303 See Other`).
+- **Gotcha:** Outbound webhook targets default to loopback (`localhost`, `127.0.0.1`, `::1`), `host.docker.internal`, and `*.localhost`/`*.local`; pass `--webhook-allowed-hosts` (`LOCALKPAY_WEBHOOK_ALLOWED_HOSTS`) for Docker Compose service names or other hosts. NicePayments v1 is mounted only under `/nicepay/v1/...` (not root `/v1/...`), and the default DB is in-memory (`:memory:`) unless `--db` is set.
 
 ## Verify Integration
 Run this to confirm installation and configuration work:
