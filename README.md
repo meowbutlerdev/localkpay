@@ -143,6 +143,7 @@ localkpay serve [options]
 | `--webhook-url` | `LOCALKPAY_WEBHOOK_URL` | 웹훅을 전달받을 내 백엔드 서버 URL | 없음 |
 | `--auto-webhook` | `LOCALKPAY_AUTO_WEBHOOK` | 승인·취소 시 서명된 웹훅 자동 발송 | `false` |
 | `--cors-origins` | `LOCALKPAY_CORS_ORIGINS` | 브라우저 직접 호출을 허용할 프론트엔드 주소(쉼표 구분) | 없음 |
+| `--config`, `-c` | `LOCALKPAY_CONFIG` | 서버 기동 시 자동 적용할 YAML/JSON 시나리오 파일 경로 | 없음 |
 
 ```bash
 # SQLite 파일에 상태 저장 + 프론트엔드(3000) CORS 허용
@@ -181,7 +182,13 @@ localkpay trigger --provider toss --event deposit.done --id ord-1 --repeat 3 --j
 localkpay trigger --provider portone --event payment.paid --id pay-1 --out-of-order --json
 localkpay trigger --provider nicepay --event payment.paid --id np-ord-1 --json
 
-# 4. 상태·웹훅 전달 이력 조회 및 초기화
+# 4. YAML/JSON 선언형 시나리오 프리셋 일괄 적용
+localkpay scenario list --json
+localkpay scenario apply --preset net-cancel-504 --json
+localkpay scenario apply --file examples/scenario_net_cancel.yaml --json
+localkpay serve --config examples/scenario_net_cancel.yaml
+
+# 5. 상태·웹훅 전달 이력 조회 및 초기화
 localkpay inspect --json
 localkpay inspect --provider naverpay --json
 localkpay inspect --deliveries --json

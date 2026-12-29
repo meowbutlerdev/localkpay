@@ -23,6 +23,7 @@ from localkpay.core.idempotency import (
     hash_request_body,
     infer_provider_and_endpoint,
 )
+from localkpay.core.scenarios import ScenarioDefinition, apply_scenario_sync_parts
 from localkpay.providers.kakaopay.router import (
     build_kakaopay_mock_checkout_router,
     build_kakaopay_router,
@@ -111,12 +112,24 @@ def _build_idempotency_conflict_body(provider: str, idempotency_key: str) -> dic
     return {"code": "IDEMPOTENCY_KEY_CONFLICT", "message": message}
 
 
-def create_app(config: SandboxConfig | None = None) -> FastAPI:
+def create_app(
+    config: SandboxConfig | None = None,
+    *,
+    initial_scenario: ScenarioDefinition | None = None,
+) -> FastAPI:
     """Create and configure a stateful localkpay FastAPI instance."""
     cfg = config or SandboxConfig()
     db = Database(cfg.normalized_db_path)
     chaos = ChaosEngine(db)
     idempotency = IdempotencyStore(db)
+    dispatcher = WebhookDispatcher(db, cfg)
+    if initial_scenario is not None:
+        apply_scenario_sync_parts(
+            db=db,
+            chaos=chaos,
+            config=cfg,
+            scenario=initial_scenario,
+        )
     idempotency_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
     idempotency_lock_refs: dict[tuple[str, str, str], int] = {}
 
@@ -143,6 +156,19 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
+            if initial_scenario is not None and initial_scenario.webhooks:
+                for wh in initial_scenario.webhooks:
+                    await dispatcher.trigger(
+                        provider=wh.provider,
+                        event=wh.event,
+                        payment_ref=wh.id,
+                        target_url=wh.url,
+                        repeat=wh.repeat,
+                        out_of_order=wh.out_of_order,
+                        corrupt_signature=wh.corrupt_signature,
+                        stale_timestamp_sec=wh.stale_timestamp_sec,
+                        rotate_secret=wh.rotate_secret,
+                    )
             yield
         finally:
             db.close()
@@ -162,7 +188,7 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
     app.state.db = db
     app.state.chaos = chaos
     app.state.idempotency = idempotency
-    app.state.webhook_dispatcher = WebhookDispatcher(db, cfg)
+    app.state.webhook_dispatcher = dispatcher
 
     @app.exception_handler(DomainError)
     async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:

@@ -31,11 +31,12 @@ Focus on the 80% most-used entry points:
 
 | Symbol / Command | Purpose | Key Options / Notes |
 | :--- | :--- | :--- |
-| `localkpay serve` | Starts FastAPI PG & webhook sandbox server | `--port 8787`, `--db ./sandbox.db`, `--webhook-url <URL>`, `--auto-webhook`, `--cors-origins <URLS>` |
+| `localkpay serve` | Starts FastAPI PG & webhook sandbox server | `--port 8787`, `--db ./sandbox.db`, `--webhook-url <URL>`, `--auto-webhook`, `--cors-origins <URLS>`, `--config <scenario.yaml>` |
 | `localkpay seed` | Pre-seeds a payment record | `--provider <toss\|portone\|nicepay\|kakaopay\|naverpay>`, `--amount`, `--order-id`, `--status`, `--json` |
 | `localkpay reset` | Clears payments, faults, and webhook deliveries | `--json`; run before each isolated test scenario |
 | `localkpay fault add` | Injects deterministic network/PG faults | `--path "/v1/payments/confirm"`, `--mode <delay\|http_error\|timeout\|commit_then_fail>`, `--status 504`, `--times 1`, `--json` |
 | `localkpay trigger` | Dispatches signed or chaos webhooks | `--provider <toss\|portone\|nicepay>`, `--event`, `--id`, `--repeat`, `--out-of-order`, `--corrupt-signature`, `--stale-timestamp`, `--json` |
+| `localkpay scenario` | Lists or applies YAML/JSON scenario presets | `scenario list --json`, `scenario apply --file <path> \| --preset <name> [--reset] --json` |
 | `localkpay inspect` | Queries payments or webhook delivery logs | `--provider <name>`, `--deliveries`, `--json` |
 | `localkpay verify-webhook` | Verifies raw-byte HMAC/SHA-256 webhook signatures | `--provider`, `--secret <SECRET>`, `--headers '<JSON>'`, `--body '<RAW>'`, `--json` |
 

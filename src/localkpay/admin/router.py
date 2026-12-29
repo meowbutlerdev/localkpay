@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -11,10 +10,16 @@ from pydantic import BaseModel, Field
 
 from localkpay.chaos.engine import ChaosEngine
 from localkpay.chaos.models import FaultRule, FaultRuleCreate
-from localkpay.core.db import Database, loads_json, now_kst_iso, now_utc_iso
-from localkpay.core.models import ProviderName, compute_amounts
-from localkpay.core.repository import fetch_cancels_for_payment, insert_payment
-from localkpay.providers.nicepay.service import build_nicepay_vbank_info
+from localkpay.core.db import Database, loads_json
+from localkpay.core.repository import fetch_cancels_for_payment
+from localkpay.core.scenarios import (
+    ScenarioDefinition,
+    SeedRequest,
+    apply_scenario,
+    get_builtin_preset,
+    list_builtin_presets,
+    seed_payment_record,
+)
 from localkpay.webhooks.signer import (
     verify_nicepay_webhook,
     verify_portone_webhook,
@@ -22,22 +27,6 @@ from localkpay.webhooks.signer import (
 )
 
 router = APIRouter(prefix="/_sandbox", tags=["sandbox-admin"])
-
-
-class SeedRequest(BaseModel):
-    """Request payload for POST /_sandbox/seed."""
-
-    provider: ProviderName
-    amount: int = Field(..., gt=0)
-    tax_free_amount: int = Field(default=0, ge=0)
-    order_id: str | None = None
-    payment_key: str | None = None
-    status: str = Field(default="READY")
-    method: str = Field(default="CARD")
-    customer_key: str | None = None
-    item_name: str = Field(default="localkpay 테스트 상품")
-    cid: str | None = None
-    with_pg_token: bool = Field(default=False)
 
 
 class WebhookTriggerRequest(BaseModel):
@@ -138,139 +127,7 @@ def get_state(request: Request, provider: str | None = None) -> dict[str, Any]:
 @router.post("/seed")
 def seed_payment(payload: SeedRequest, request: Request) -> dict[str, Any]:
     """Create a payment directly in a specified state without browser checkout."""
-    db = _get_db(request)
-    breakdown = compute_amounts(payload.amount, payload.tax_free_amount)
-
-    internal_id = f"pay_{uuid.uuid4().hex[:16]}"
-    now_ts = now_kst_iso()
-    secret = f"sec_{uuid.uuid4().hex[:24]}"
-
-    order_id = payload.order_id or f"order_{uuid.uuid4().hex[:12]}"
-    if payload.provider == "toss":
-        payment_key = payload.payment_key or f"tgen_{uuid.uuid4().hex[:20]}"
-        status = payload.status.upper()
-        approved_at = now_ts if status in {"DONE", "PARTIAL_CANCELED", "CANCELED"} else None
-        cid = None
-        pg_token = None
-    elif payload.provider == "portone":
-        payment_key = payload.payment_key or order_id
-        order_id = payment_key
-        status_map = {"DONE": "PAID", "CANCELED": "CANCELLED"}
-        status = status_map.get(payload.status.upper(), payload.status.upper())
-        is_paid_portone = status in {"PAID", "PARTIAL_CANCELLED", "CANCELLED"}
-        approved_at = now_utc_iso() if is_paid_portone else None
-        cid = None
-        pg_token = None
-    elif payload.provider == "nicepay":
-        payment_key = payload.payment_key or f"NPTD{uuid.uuid4().hex[:20].upper()}"
-        nice_map = {
-            "READY": "ready",
-            "DONE": "paid",
-            "PAID": "paid",
-            "PARTIAL_CANCELED": "partialCancelled",
-            "CANCELED": "cancelled",
-            "CANCELLED": "cancelled",
-        }
-        status = nice_map.get(payload.status.upper(), payload.status.lower())
-        approved_at = (
-            now_ts if status in {"paid", "partialCancelled", "cancelled"} else None
-        )
-        cid = None
-        pg_token = None
-    elif payload.provider == "naverpay":
-        payment_key = payload.payment_key or f"NPAY_{uuid.uuid4().hex[:16].upper()}"
-        np_status_map = {"DONE": "ADMISSION", "PAID": "ADMISSION"}
-        status = np_status_map.get(payload.status.upper(), payload.status.upper())
-        approved_at = (
-            now_ts if status in {"ADMISSION", "PARTIAL_CANCELED", "CANCELED"} else None
-        )
-        cid = None
-        pg_token = payment_key if status == "READY" else None
-    else:
-        payment_key = payload.payment_key or f"T{uuid.uuid4().hex[:19].upper()}"
-        kakao_status_map = {
-            "DONE": "SUCCESS_PAYMENT",
-            "PAID": "SUCCESS_PAYMENT",
-            "CANCELED": "CANCEL_PAYMENT",
-            "CANCELLED": "CANCEL_PAYMENT",
-            "PARTIAL_CANCELED": "PART_CANCEL_PAYMENT",
-        }
-        status = kakao_status_map.get(payload.status.upper(), payload.status.upper())
-        approved_at = (
-            now_kst_iso()
-            if status in {"SUCCESS_PAYMENT", "PART_CANCEL_PAYMENT", "CANCEL_PAYMENT"}
-            else None
-        )
-        cid = payload.cid or "TC0ONETIME"
-        pg_token = f"pgtok_{uuid.uuid4().hex[:16]}" if payload.with_pg_token else None
-
-    metadata: dict[str, Any] = {
-        "store_id": "store-localkpay",
-        "transaction_id": f"tx_{uuid.uuid4().hex[:16]}",
-    }
-    if status == "WAITING_FOR_DEPOSIT":
-        metadata["virtualAccount"] = {
-            "accountType": "일반",
-            "accountNumber": f"110{uuid.uuid4().int % 10**11:011d}",
-            "bankCode": "88",
-            "customerName": "테스트구매자",
-            "dueDate": now_kst_iso(),
-            "refundStatus": "NONE",
-            "expired": False,
-            "settlementStatus": "INCOMPLETED",
-            "secret": secret,
-        }
-    if payload.provider == "nicepay" and payload.method.lower() == "vbank":
-        metadata["vbank"] = build_nicepay_vbank_info()
-        metadata["vbank_issued"] = True
-
-    is_full_canceled_seed = status in {"CANCELED", "CANCELLED", "cancelled", "CANCEL_PAYMENT"}
-    effective_balance = 0 if is_full_canceled_seed else breakdown.balance_amount
-
-    with db.transaction() as conn:
-        insert_payment(
-            conn,
-            internal_id=internal_id,
-            provider=payload.provider,
-            payment_key=payment_key,
-            order_id=order_id,
-            status=status,
-            breakdown=breakdown,
-            secret=secret,
-            method=payload.method,
-            customer_key=payload.customer_key,
-            pg_token=pg_token,
-            cid=cid,
-            item_name=payload.item_name,
-            metadata=metadata,
-            created_at=now_ts,
-            updated_at=now_ts,
-            approved_at=approved_at,
-        )
-        if is_full_canceled_seed:
-            conn.execute(
-                """
-                UPDATE payments
-                SET balance_amount = 0, canceled_amount = ?, supplied_amount = 0,
-                    vat = 0, tax_free_amount = 0
-                WHERE id = ?
-                """,
-                (breakdown.total_amount, internal_id),
-            )
-
-    return {
-        "ok": True,
-        "id": internal_id,
-        "provider": payload.provider,
-        "payment_key": payment_key,
-        "order_id": order_id,
-        "status": status,
-        "total_amount": breakdown.total_amount,
-        "balance_amount": effective_balance,
-        "secret": secret,
-        "pg_token": pg_token,
-        "cid": cid,
-    }
+    return seed_payment_record(_get_db(request), payload)
 
 
 @router.post("/faults", response_model=FaultRule)
@@ -438,3 +295,44 @@ async def trigger_webhook(
         rotate_secret=payload.rotate_secret,
     )
     return {"ok": True, "deliveries": deliveries}
+
+
+@router.get("/scenarios/presets")
+def get_scenario_presets() -> list[dict[str, Any]]:
+    """List built-in declarative scenario presets."""
+    return list_builtin_presets()
+
+
+@router.post("/scenarios/apply")
+async def apply_scenario_endpoint(
+    payload: ScenarioDefinition, request: Request
+) -> dict[str, Any]:
+    """Apply a declarative scenario (reset, webhook_config, seeds, faults, webhooks)."""
+    dispatcher = getattr(request.app.state, "webhook_dispatcher", None)
+    if dispatcher is None:
+        raise HTTPException(status_code=501, detail="Webhook dispatcher not initialized.")
+    return await apply_scenario(
+        db=_get_db(request),
+        chaos=_get_chaos(request),
+        config=request.app.state.config,
+        dispatcher=dispatcher,
+        scenario=payload,
+    )
+
+
+@router.post("/scenarios/presets/{preset_name}/apply")
+async def apply_builtin_preset_endpoint(
+    preset_name: str, request: Request
+) -> dict[str, Any]:
+    """Apply a built-in scenario preset by name."""
+    dispatcher = getattr(request.app.state, "webhook_dispatcher", None)
+    if dispatcher is None:
+        raise HTTPException(status_code=501, detail="Webhook dispatcher not initialized.")
+    preset = get_builtin_preset(preset_name)
+    return await apply_scenario(
+        db=_get_db(request),
+        chaos=_get_chaos(request),
+        config=request.app.state.config,
+        dispatcher=dispatcher,
+        scenario=preset,
+    )

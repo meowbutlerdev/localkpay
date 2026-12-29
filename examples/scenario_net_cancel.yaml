@@ -1,0 +1,23 @@
+# localkpay 선언형 시나리오 예제: 504 망취소(commit_then_fail) + 초기 시드 일괄 적용
+# 사용법:
+#   localkpay serve --config examples/scenario_net_cancel.yaml
+#   또는 실행 중인 서버에 적용:
+#   localkpay scenario apply --file examples/scenario_net_cancel.yaml --json
+
+name: toss-net-cancel-504
+description: 토스 v2 승인 커밋 후 504 응답을 1회 주입해 망취소 복구 흐름을 검증합니다.
+reset: true
+
+seeds:
+  - provider: toss
+    amount: 15000
+    order_id: ord_scenario_504
+    payment_key: tgen_scenario_504
+    status: READY
+    item_name: 망취소 시나리오 상품
+
+faults:
+  - path: /v1/payments/confirm
+    mode: commit_then_fail
+    status_code: 504
+    times: 1
