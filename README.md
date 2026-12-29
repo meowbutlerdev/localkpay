@@ -49,8 +49,8 @@
 | **토스페이먼츠 v2** | `/v1/...` (`/toss/v1/...`) | `Basic base64(secretKey + ":")` | 승인, 조회(key/orderId), 부분·전액 취소, 가상계좌, 빌링키 발급·결제 | HMAC-SHA256 (`v1:...`) + 자동 발송 |
 | **포트원 V2** | `/payments/...`, `/billing-keys/...`, `/payment-schedules/...` (`/portone/...`) | `PortOne {apiSecret}` | 사전등록, 조회, 부분·전액 취소, 빌링키 발급·조회·삭제·결제, 결제 예약·조회·취소 | Standard Webhooks (`whsec_`, `v1,...`) + 자동 발송 |
 | **나이스페이먼츠 v1** | `/nicepay/v1/...` | `Basic base64(clientKey + ":" + secretKey)` | 승인(`{tid}`), 조회(tid/orderId), 부분·전액 취소, 가상계좌(`vbank`), 빌키 발급·확정·승인·만료(`/v1/subscribe/...`) | SHA-256 `signature` + 자동 발송 |
-| **카카오페이 v1** | `/online/v1/payment/...` (`/kakaopay/...`) | `SECRET_KEY {secretKey}` (구 `KakaoAK` 차단) | `ready`, `approve`(1회용 `pg_token`), `cancel`, `order`, `subscription`, `manage/subscription/{status,inactive}` | Mock 결제창 (`/_mock/kakaopay/checkout/{tid}`) |
-| **네이버페이 결제형** | `/payments/v2/...`, `/payments/v1/cancel`, `/payments/v2.2/list/history`, `/payments/recurrent/...` (`/naverpay/...`) | `X-Naver-Client-Id`, `X-Naver-Client-Secret` | `reserve`, `apply`(1회용 `paymentId`), `cancel`, `list/history`, 정기결제(`recurrent` 등록·예약·승인·조회·해지) | Mock 결제창 (`/_mock/naverpay/checkout/{reserveId}`, `/_mock/naverpay/recurrent/{reserveId}`) |
+| **카카오페이 v1** | `/online/v1/payment/...` (`/kakaopay/...`) | `SECRET_KEY {secretKey}` (구 `KakaoAK` 차단) | `ready`, `approve`(1회용 `pg_token`), `cancel`, `order`, `subscription`, `manage/subscription/{status,inactive}` | Mock 결제창 (`/_mock/kakaopay/checkout/{tid}`, 상태 변경 `POST`) |
+| **네이버페이 결제형** | `/payments/v2/...`, `/payments/v1/cancel`, `/payments/v2.2/list/history`, `/payments/recurrent/...` (`/naverpay/...`) | `X-Naver-Client-Id`, `X-Naver-Client-Secret` | `reserve`, `apply`(1회용 `paymentId`), `cancel`, `list/history`, 정기결제(`recurrent` 등록·예약·승인·조회·해지) | Mock 결제창 (`/_mock/naverpay/checkout/{reserveId}`, `/_mock/naverpay/recurrent/{reserveId}`, 상태 변경 `POST`) |
 
 > 로컬 개발·자동화 테스트 전용 샌드박스입니다. 실제 카드사·은행 정산, 실명 환불계좌 검증, 카카오페이·네이버페이 외부 웹훅 콜백은 지원 범위에서 제외됩니다.
 
@@ -143,6 +143,7 @@ localkpay serve [options]
 | `--webhook-url` | `LOCALKPAY_WEBHOOK_URL` | 웹훅을 전달받을 내 백엔드 서버 URL | 없음 |
 | `--auto-webhook` | `LOCALKPAY_AUTO_WEBHOOK` | 승인·취소 시 서명된 웹훅 자동 발송 | `false` |
 | `--cors-origins` | `LOCALKPAY_CORS_ORIGINS` | 브라우저 직접 호출을 허용할 프론트엔드 주소(쉼표 구분) | 없음 |
+| `--webhook-allowed-hosts` | `LOCALKPAY_WEBHOOK_ALLOWED_HOSTS` | 로컬 루프백·`host.docker.internal`·`*.local` 외 추가로 허용할 웹훅 대상 호스트(쉼표 구분) | 없음 |
 | `--config`, `-c` | `LOCALKPAY_CONFIG` | 서버 기동 시 자동 적용할 YAML/JSON 시나리오 파일 경로 | 없음 |
 
 ```bash

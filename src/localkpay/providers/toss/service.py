@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from localkpay.config import SandboxConfig
-from localkpay.core.db import Database, dumps_json, loads_json, now_kst_iso
+from localkpay.core.db import KST, Database, dumps_json, loads_json, now_kst_iso
 from localkpay.core.errors import DomainError
 from localkpay.core.models import compute_amounts, evaluate_cancel
 from localkpay.core.repository import (
@@ -91,6 +91,16 @@ class TossService:
                         status_code=400,
                     )
                 if (
+                    row_by_key is not None
+                    and row_by_order is not None
+                    and row_by_key["id"] != row_by_order["id"]
+                ):
+                    raise DomainError(
+                        code="DUPLICATED_PAYMENT_KEY",
+                        message="이미 사용 중인 paymentKey입니다.",
+                        status_code=400,
+                    )
+                if (
                     existing["order_id"] != req.orderId
                     or int(existing["total_amount"]) != req.amount
                 ):
@@ -99,12 +109,6 @@ class TossService:
                         message=(
                             "시드된 결제 정보(orderId/amount)와 승인 요청 값이 일치하지 않습니다."
                         ),
-                        status_code=400,
-                    )
-                if existing["payment_key"] != req.paymentKey and row_by_key is not None:
-                    raise DomainError(
-                        code="DUPLICATED_PAYMENT_KEY",
-                        message="이미 사용 중인 paymentKey입니다.",
                         status_code=400,
                     )
                 now_ts = now_kst_iso()
@@ -265,8 +269,7 @@ class TossService:
 
     def create_virtual_account(self, req: TossVirtualAccountRequest) -> dict[str, Any]:
         breakdown = compute_amounts(req.amount, req.taxFreeAmount)
-        kst = timezone(timedelta(hours=9))
-        now_dt = datetime.now(kst).replace(microsecond=0)
+        now_dt = datetime.now(KST).replace(microsecond=0)
         due_dt = now_dt + timedelta(hours=req.validHours)
 
         internal_id = f"pay_{uuid.uuid4().hex[:16]}"

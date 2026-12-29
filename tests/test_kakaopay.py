@@ -60,11 +60,13 @@ async def test_kakaopay_full_checkout_approve_one_time_token_and_cancel(
     assert page.status_code == 200
     assert "결제 승인" in page.text
 
-    # 3. Click approve -> 302 redirect with one-time pg_token
-    redir = await client.get(
-        f"/_mock/kakaopay/checkout/{tid}?action=approve", follow_redirects=False
+    # 3. Click approve -> 303 redirect with one-time pg_token
+    redir = await client.post(
+        f"/_mock/kakaopay/checkout/{tid}",
+        data={"action": "approve"},
+        follow_redirects=False,
     )
-    assert redir.status_code == 302
+    assert redir.status_code == 303
     loc = redir.headers["location"]
     pg_token = parse_qs(urlparse(loc).query)["pg_token"][0]
     assert pg_token.startswith("pgtok_")
@@ -176,8 +178,10 @@ async def test_kakaopay_subscription_sid_flow(client: httpx.AsyncClient) -> None
         },
     )
     tid = ready_r.json()["tid"]
-    redir = await client.get(
-        f"/_mock/kakaopay/checkout/{tid}?action=approve", follow_redirects=False
+    redir = await client.post(
+        f"/_mock/kakaopay/checkout/{tid}",
+        data={"action": "approve"},
+        follow_redirects=False,
     )
     pg_token = parse_qs(urlparse(redir.headers["location"]).query)["pg_token"][0]
 
@@ -252,8 +256,12 @@ async def test_kakaopay_mock_checkout_blocks_invalid_redirect_and_non_ready_acti
         },
     )
     tid = ready.json()["tid"]
-    chk = await client.get(f"/_mock/kakaopay/checkout/{tid}?action=approve", follow_redirects=False)
-    assert chk.status_code == 302
+    chk = await client.post(
+        f"/_mock/kakaopay/checkout/{tid}",
+        data={"action": "approve"},
+        follow_redirects=False,
+    )
+    assert chk.status_code == 303
     pg_token = parse_qs(urlparse(chk.headers["location"]).query)["pg_token"][0]
 
     ap = await client.post(
@@ -269,8 +277,10 @@ async def test_kakaopay_mock_checkout_blocks_invalid_redirect_and_non_ready_acti
     )
     assert ap.status_code == 200
 
-    replay_chk = await client.get(
-        f"/_mock/kakaopay/checkout/{tid}?action=cancel", follow_redirects=False
+    replay_chk = await client.post(
+        f"/_mock/kakaopay/checkout/{tid}",
+        data={"action": "cancel"},
+        follow_redirects=False,
     )
     assert replay_chk.status_code == 400
 
@@ -296,8 +306,10 @@ async def test_kakaopay_subscription_status_inactive_and_guard(
         },
     )
     tid = ready_r.json()["tid"]
-    redir = await client.get(
-        f"/_mock/kakaopay/checkout/{tid}?action=approve", follow_redirects=False
+    redir = await client.post(
+        f"/_mock/kakaopay/checkout/{tid}",
+        data={"action": "approve"},
+        follow_redirects=False,
     )
     pg_token = parse_qs(urlparse(redir.headers["location"]).query)["pg_token"][0]
     approve_r = await client.post(

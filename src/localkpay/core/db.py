@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -171,6 +171,8 @@ class Database:
             parent = Path(db_path).parent
             parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._reset_hooks: list[Callable[[], None]] = []
+        self._pending_reset_hooks = False
         self._conn = sqlite3.connect(
             db_path,
             check_same_thread=False,
@@ -208,14 +210,22 @@ class Database:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Execute statements inside an atomic SQLite transaction."""
+        hooks_to_run: list[Callable[[], None]] = []
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE;")
+            self._pending_reset_hooks = False
             try:
                 yield self._conn
                 self._conn.execute("COMMIT;")
             except Exception:
+                self._pending_reset_hooks = False
                 self._conn.execute("ROLLBACK;")
                 raise
+            if self._pending_reset_hooks:
+                self._pending_reset_hooks = False
+                hooks_to_run = list(self._reset_hooks)
+        for hook in hooks_to_run:
+            hook()
 
     def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
         with self._lock:
@@ -231,8 +241,13 @@ class Database:
         with self._lock:
             self._conn.execute(sql, params)
 
+    def register_reset_hook(self, hook: Callable[[], None]) -> None:
+        """Register an in-memory state cleanup callback invoked on sandbox reset."""
+        with self._lock:
+            self._reset_hooks.append(hook)
+
     def reset(self, conn: sqlite3.Connection | None = None) -> None:
-        """Delete all sandbox state across every table."""
+        """Delete all sandbox state across every table and notify reset hooks."""
         def _clear(c: sqlite3.Connection) -> None:
             c.execute("DELETE FROM cancels;")
             c.execute("DELETE FROM payments;")
@@ -244,9 +259,11 @@ class Database:
 
         if conn is not None:
             _clear(conn)
-            return
-        with self.transaction() as tx_conn:
-            _clear(tx_conn)
+            self._pending_reset_hooks = True
+        else:
+            with self.transaction() as tx_conn:
+                _clear(tx_conn)
+                self._pending_reset_hooks = True
 
     def close(self) -> None:
         with self._lock:

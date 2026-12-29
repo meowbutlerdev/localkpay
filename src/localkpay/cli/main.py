@@ -4,28 +4,38 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import socket
 from typing import Any
 
-import httpx
 import typer
 import uvicorn
-from rich.console import Console
-from rich.table import Table
-from rich.text import Text
 
 from localkpay import __version__
 from localkpay.app import create_app
+from localkpay.cli.client import (
+    ALL_PROVIDERS,
+    WEBHOOK_PROVIDERS,
+    console,
+    emit_json,
+    fail,
+    request_sandbox,
+)
+from localkpay.cli.render import (
+    build_deliveries_table,
+    build_faults_table,
+    build_idempotency_table,
+    build_payments_table,
+    build_request_logs_table,
+    build_scenarios_table,
+)
 from localkpay.config import SandboxConfig
 from localkpay.core.errors import (
-    EXIT_CONNECTION_ERROR,
     EXIT_USAGE_ERROR,
     EXIT_VERIFICATION_ERROR,
     DomainError,
     SelfRecoveryError,
 )
-from localkpay.core.scenarios import (
+from localkpay.scenarios import (
     BUILTIN_SCENARIOS,
     ScenarioDefinition,
     list_builtin_presets,
@@ -38,8 +48,6 @@ from localkpay.webhooks.signer import (
     verify_toss_webhook,
 )
 
-DEFAULT_SERVER_URL = "http://localhost:8787"
-
 app = typer.Typer(
     name="localkpay",
     help="Stateful local PG & webhook mock sandbox CLI for Korean payment gateways.",
@@ -51,9 +59,6 @@ scenario_app = typer.Typer(
     help="Apply or list declarative YAML/JSON scenario presets.", no_args_is_help=True
 )
 app.add_typer(scenario_app, name="scenario")
-
-console = Console()
-err_console = Console(stderr=True)
 
 
 def _version_callback(value: bool) -> None:
@@ -74,22 +79,6 @@ def _main_callback(
     ),
 ) -> None:
     """Global CLI options."""
-
-
-def _server_url(server: str | None) -> str:
-    return (server or os.environ.get("LOCALKPAY_URL") or DEFAULT_SERVER_URL).rstrip("/")
-
-
-def _emit_json(data: Any) -> None:
-    typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
-
-
-def _fail(err: SelfRecoveryError, *, as_json: bool) -> None:
-    if as_json:
-        typer.echo(err.format_json())
-    else:
-        err_console.print(err.format_text())
-    raise typer.Exit(code=err.exit_code)
 
 
 class _LocalkpayUvicornServer(uvicorn.Server):
@@ -113,68 +102,6 @@ def _compute_scenario_timeout(scenario: ScenarioDefinition) -> float:
         15.0,
         total_deliveries * WebhookDispatcher.MANUAL_WEBHOOK_TIMEOUT_SEC + 15.0,
     )
-
-
-def _request_sandbox(
-    method: str,
-    path: str,
-    *,
-    server: str | None,
-    as_json: bool,
-    json_body: dict[str, Any] | None = None,
-    params: dict[str, Any] | None = None,
-    timeout: float = 15.0,
-) -> Any:
-    base = _server_url(server)
-    url = f"{base}{path}"
-    try:
-        with httpx.Client(timeout=timeout) as client:
-            resp = client.request(method, url, json=json_body, params=params)
-    except httpx.TimeoutException as exc:
-        _fail(
-            SelfRecoveryError(
-                cause=(
-                    f"localkpay 샌드박스 서버({base}) 응답이 {timeout:g}초 내에 "
-                    f"완료되지 않았습니다: {exc} "
-                    "(서버가 이미 시드·장애 규칙·웹훅 변경을 커밋했을 수 있습니다.)"
-                ),
-                expected=f"{timeout:g}초 이내 완료되는 샌드박스 API 응답",
-                recovery=(
-                    f"localkpay inspect --server {base} --json "
-                    f"및 localkpay inspect --deliveries --server {base} --json 으로 "
-                    "현재 적용 상태를 확인하세요."
-                ),
-                exit_code=EXIT_CONNECTION_ERROR,
-            ),
-            as_json=as_json,
-        )
-    except (httpx.ConnectError, httpx.NetworkError) as exc:
-        _fail(
-            SelfRecoveryError(
-                cause=f"localkpay 샌드박스 서버({base})에 연결할 수 없습니다: {exc}",
-                expected=f"{base}에서 실행 중인 localkpay 서버",
-                recovery="localkpay serve --port 8787",
-                exit_code=EXIT_CONNECTION_ERROR,
-            ),
-            as_json=as_json,
-        )
-
-    if resp.status_code >= 400:
-        try:
-            detail = resp.json()
-        except Exception:
-            detail = resp.text
-        _fail(
-            SelfRecoveryError(
-                cause=f"샌드박스 API 요청 실패 (HTTP {resp.status_code}): {detail}",
-                expected="유효한 리소스 ID 및 파라미터",
-                recovery=f"localkpay inspect --server {base} --json",
-                exit_code=EXIT_USAGE_ERROR,
-                details={"status_code": resp.status_code, "response": detail},
-            ),
-            as_json=as_json,
-        )
-    return resp.json()
 
 
 @app.command()
@@ -251,6 +178,12 @@ def serve(
         envvar="LOCALKPAY_CORS_ORIGINS",
         help="Comma-separated allowed CORS origins (e.g. 'http://localhost:3000').",
     ),
+    webhook_allowed_hosts: str | None = typer.Option(
+        None,
+        "--webhook-allowed-hosts",
+        envvar="LOCALKPAY_WEBHOOK_ALLOWED_HOSTS",
+        help="Comma-separated extra allowed webhook target hosts (e.g. 'app,webhook.internal').",
+    ),
     config_file: str | None = typer.Option(
         None,
         "--config",
@@ -263,12 +196,17 @@ def serve(
     parsed_cors = (
         [o.strip() for o in cors_origins.split(",") if o.strip()] if cors_origins else []
     )
+    parsed_webhook_hosts = (
+        [h.strip() for h in webhook_allowed_hosts.split(",") if h.strip()]
+        if webhook_allowed_hosts
+        else []
+    )
     initial_scenario: ScenarioDefinition | None = None
     if config_file:
         try:
             initial_scenario = load_scenario_file(config_file)
         except Exception as exc:
-            _fail(
+            fail(
                 SelfRecoveryError(
                     cause=f"시나리오 설정 파일 로드 실패 ({config_file}): {exc}",
                     expected="유효한 YAML/JSON 시나리오 파일",
@@ -292,6 +230,7 @@ def serve(
         nicepay_secret_key=nicepay_secret,
         webhook_secret=webhook_secret,
         cors_origins=parsed_cors,
+        webhook_allowed_hosts=parsed_webhook_hosts,
     )
     ready_event = asyncio.Event()
     try:
@@ -301,7 +240,7 @@ def serve(
             server_ready_event=ready_event,
         )
     except DomainError as exc:
-        _fail(
+        fail(
             SelfRecoveryError(
                 cause=f"시나리오 적용 실패 ({config_file}): {exc.message}",
                 expected=(
@@ -352,8 +291,8 @@ def seed(
 ) -> None:
     """Seed a payment directly into a target state without browser checkout."""
     prov = provider.lower()
-    if prov not in {"toss", "portone", "nicepay", "kakaopay", "naverpay"}:
-        _fail(
+    if prov not in ALL_PROVIDERS:
+        fail(
             SelfRecoveryError(
                 cause=f"지원하지 않는 provider입니다: {provider!r}",
                 expected="toss | portone | nicepay | kakaopay | naverpay",
@@ -363,7 +302,7 @@ def seed(
             as_json=as_json,
         )
     if amount <= 0:
-        _fail(
+        fail(
             SelfRecoveryError(
                 cause=f"결제 금액은 0보다 커야 합니다 (입력값: {amount}).",
                 expected="1 이상의 정수 금액",
@@ -384,11 +323,11 @@ def seed(
     if payment_key:
         payload["payment_key"] = payment_key
 
-    data = _request_sandbox(
+    data = request_sandbox(
         "POST", "/_sandbox/seed", server=server, as_json=as_json, json_body=payload
     )
     if as_json:
-        _emit_json(data)
+        emit_json(data)
     else:
         console.print(
             f"[green]Seeded[/green] {data['provider']} "
@@ -423,8 +362,8 @@ def trigger(
 ) -> None:
     """Trigger signed webhooks with optional chaos behaviors."""
     prov = provider.lower()
-    if prov not in {"toss", "portone", "nicepay"}:
-        _fail(
+    if prov not in WEBHOOK_PROVIDERS:
+        fail(
             SelfRecoveryError(
                 cause=f"웹훅 트리거는 toss, portone, nicepay만 지원합니다 (입력값: {provider!r}).",
                 expected="toss | portone | nicepay",
@@ -448,11 +387,11 @@ def trigger(
         "stale_timestamp_sec": stale_timestamp,
         "rotate_secret": rotate_secret,
     }
-    data = _request_sandbox(
+    data = request_sandbox(
         "POST", "/_sandbox/webhooks/trigger", server=server, as_json=as_json, json_body=payload
     )
     if as_json:
-        _emit_json(data)
+        emit_json(data)
     else:
         deliveries = data.get("deliveries", [])
         console.print(f"[green]Triggered[/green] {len(deliveries)} webhook delivery(ies).")
@@ -474,7 +413,7 @@ def replay(
     payload: dict[str, Any] = {"resign": resign}
     if url:
         payload["url"] = url
-    data = _request_sandbox(
+    data = request_sandbox(
         "POST",
         f"/_sandbox/webhooks/deliveries/{delivery_id}/replay",
         server=server,
@@ -482,7 +421,7 @@ def replay(
         json_body=payload,
     )
     if as_json:
-        _emit_json(data)
+        emit_json(data)
     else:
         delivery = data.get("delivery", {})
         status = delivery.get("response_status") or "ERR"
@@ -509,7 +448,7 @@ def fault_add(
     """Register a chaos fault rule on the sandbox server."""
     valid_modes = {"commit_then_fail", "http_error", "timeout", "delay"}
     if mode not in valid_modes:
-        _fail(
+        fail(
             SelfRecoveryError(
                 cause=f"지원하지 않는 장애 모드입니다: {mode!r}",
                 expected="commit_then_fail | http_error | timeout | delay",
@@ -531,11 +470,11 @@ def fault_add(
         "method": method,
         "provider": provider,
     }
-    data = _request_sandbox(
+    data = request_sandbox(
         "POST", "/_sandbox/faults", server=server, as_json=as_json, json_body=payload
     )
     if as_json:
-        _emit_json(data)
+        emit_json(data)
     else:
         console.print(
             f"[yellow]Fault added[/yellow] id={data['id']} mode={data['mode']} "
@@ -549,25 +488,11 @@ def fault_list(
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
 ) -> None:
     """List active chaos fault rules."""
-    data = _request_sandbox("GET", "/_sandbox/faults", server=server, as_json=as_json)
+    data = request_sandbox("GET", "/_sandbox/faults", server=server, as_json=as_json)
     if as_json:
-        _emit_json(data)
+        emit_json(data)
         return
-    table = Table(title="Active Chaos Fault Rules")
-    table.add_column("ID")
-    table.add_column("Mode")
-    table.add_column("Path")
-    table.add_column("Status")
-    table.add_column("Hits/Times")
-    for f in data:
-        table.add_row(
-            str(f["id"]),
-            str(f["mode"]),
-            str(f["path"]),
-            str(f["status_code"]),
-            f"{f['hit_count']}/{f['times'] or 'inf'}",
-        )
-    console.print(table)
+    console.print(build_faults_table(data))
 
 
 @fault_app.command("clear")
@@ -576,9 +501,9 @@ def fault_clear(
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
 ) -> None:
     """Clear all active chaos fault rules."""
-    data = _request_sandbox("DELETE", "/_sandbox/faults", server=server, as_json=as_json)
+    data = request_sandbox("DELETE", "/_sandbox/faults", server=server, as_json=as_json)
     if as_json:
-        _emit_json(data)
+        emit_json(data)
     else:
         console.print(f"[green]Cleared[/green] {data['deleted']} fault rule(s).")
 
@@ -590,23 +515,9 @@ def scenario_list(
     """List built-in declarative scenario presets."""
     presets = list_builtin_presets()
     if as_json:
-        _emit_json(presets)
+        emit_json(presets)
         return
-    table = Table(title="Built-in Scenario Presets")
-    table.add_column("Name")
-    table.add_column("Seeds")
-    table.add_column("Faults")
-    table.add_column("Webhooks")
-    table.add_column("Description")
-    for p in presets:
-        table.add_row(
-            str(p["name"]),
-            str(p["seeds_count"]),
-            str(p["faults_count"]),
-            str(p["webhooks_count"]),
-            str(p["description"]),
-        )
-    console.print(table)
+    console.print(build_scenarios_table(presets))
 
 
 @scenario_app.command("apply")
@@ -632,7 +543,7 @@ def scenario_apply(
 ) -> None:
     """Apply a YAML/JSON scenario file or built-in preset to a running sandbox server."""
     if timeout is not None and timeout <= 0:
-        _fail(
+        fail(
             SelfRecoveryError(
                 cause=f"--timeout은 0보다 큰 값이어야 합니다 (입력값: {timeout}).",
                 expected="0보다 큰 초 단위 실수(예: 30, 60)",
@@ -642,7 +553,7 @@ def scenario_apply(
             as_json=as_json,
         )
     if bool(file) == bool(preset):
-        _fail(
+        fail(
             SelfRecoveryError(
                 cause="--file 또는 --preset 중 정확히 하나를 지정해야 합니다.",
                 expected="--file <path.yaml|path.json> 또는 --preset <name>",
@@ -655,7 +566,7 @@ def scenario_apply(
     if preset:
         if preset not in BUILTIN_SCENARIOS:
             available = ", ".join(sorted(BUILTIN_SCENARIOS))
-            _fail(
+            fail(
                 SelfRecoveryError(
                     cause=f"존재하지 않는 내장 프리셋입니다: {preset!r}",
                     expected=f"사용 가능한 프리셋: {available}",
@@ -670,7 +581,7 @@ def scenario_apply(
         try:
             scenario = load_scenario_file(file)
         except Exception as exc:
-            _fail(
+            fail(
                 SelfRecoveryError(
                     cause=f"시나리오 파일 파싱/검증 실패 ({file}): {exc}",
                     expected="유효한 YAML/JSON 시나리오 파일",
@@ -687,7 +598,7 @@ def scenario_apply(
         scenario.reset = reset_override
 
     effective_timeout = timeout if timeout is not None else _compute_scenario_timeout(scenario)
-    data = _request_sandbox(
+    data = request_sandbox(
         "POST",
         "/_sandbox/scenarios/apply",
         server=server,
@@ -696,7 +607,7 @@ def scenario_apply(
         timeout=effective_timeout,
     )
     if as_json:
-        _emit_json(data)
+        emit_json(data)
     else:
         summary = data.get("summary", {})
         console.print(
@@ -727,7 +638,7 @@ def inspect(
     """Inspect current sandbox payments, faults, webhook deliveries, requests, or idempotency."""
     selected_views = sum(bool(v) for v in (deliveries, requests_log, idempotency_log))
     if selected_views > 1:
-        _fail(
+        fail(
             SelfRecoveryError(
                 cause=(
                     "--deliveries, --requests, --idempotency 옵션은 "
@@ -740,7 +651,7 @@ def inspect(
             as_json=as_json,
         )
     if idempotency_key is not None and not (requests_log or idempotency_log):
-        _fail(
+        fail(
             SelfRecoveryError(
                 cause=(
                     "--idempotency-key 필터는 --requests 또는 --idempotency 옵션과 "
@@ -764,63 +675,30 @@ def inspect(
         if idempotency_key:
             params["idempotency_key"] = idempotency_key
         params["limit"] = limit
-        data = _request_sandbox(
+        data = request_sandbox(
             "GET", "/_sandbox/requests", server=server, as_json=as_json, params=params
         )
         if as_json:
-            _emit_json(data)
+            emit_json(data)
             return
-        table = Table(title="API Request Logs")
-        table.add_column("PG")
-        table.add_column("Method / Path")
-        table.add_column("Status")
-        table.add_column("Idempotency-Key")
-        table.add_column("Fault")
-        table.add_column("Duration")
-        for r in data:
-            idem_cell = str(r.get("idempotency_key") or "-")
-            if r.get("idempotency_outcome"):
-                idem_cell = f"{idem_cell} ({r['idempotency_outcome']})"
-            table.add_row(
-                Text(str(r["provider"])),
-                Text(f"{r['method']} {r['path']}"),
-                Text(str(r["status_code"])),
-                Text(idem_cell),
-                Text(str(r.get("fault_mode") or "-")),
-                Text(f"{r.get('duration_ms', 0)}ms"),
-            )
-        console.print(table)
+        console.print(build_request_logs_table(data))
         return
 
     if idempotency_log:
         if idempotency_key:
             params["idempotency_key"] = idempotency_key
         params["limit"] = limit
-        data = _request_sandbox(
+        data = request_sandbox(
             "GET", "/_sandbox/idempotency", server=server, as_json=as_json, params=params
         )
         if as_json:
-            _emit_json(data)
+            emit_json(data)
             return
-        table = Table(title="Idempotency-Key History")
-        table.add_column("PG")
-        table.add_column("Idempotency-Key")
-        table.add_column("Endpoint")
-        table.add_column("Status")
-        table.add_column("Replay / Conflict")
-        for item in data:
-            table.add_row(
-                Text(str(item["provider"])),
-                Text(str(item["idempotency_key"])),
-                Text(str(item["endpoint"])),
-                Text(str(item["status_code"])),
-                Text(f"{item.get('replay_count', 0)} / {item.get('conflict_count', 0)}"),
-            )
-        console.print(table)
+        console.print(build_idempotency_table(data))
         return
 
     if deliveries:
-        data = _request_sandbox(
+        data = request_sandbox(
             "GET",
             "/_sandbox/webhooks/deliveries",
             server=server,
@@ -828,46 +706,18 @@ def inspect(
             params=params or None,
         )
         if as_json:
-            _emit_json(data)
+            emit_json(data)
             return
-        table = Table(title="Webhook Deliveries")
-        table.add_column("ID")
-        table.add_column("Provider")
-        table.add_column("Event")
-        table.add_column("Status")
-        table.add_column("Attempt")
-        for d in data:
-            table.add_row(
-                Text(str(d["id"])),
-                Text(str(d["provider"])),
-                Text(str(d["event_type"])),
-                Text(str(d["response_status"])),
-                Text(str(d["attempt"])),
-            )
-        console.print(table)
+        console.print(build_deliveries_table(data))
         return
 
-    data = _request_sandbox(
+    data = request_sandbox(
         "GET", "/_sandbox/state", server=server, as_json=as_json, params=params or None
     )
     if as_json:
-        _emit_json(data)
+        emit_json(data)
         return
-    table = Table(title="Sandbox Payments")
-    table.add_column("Provider")
-    table.add_column("Order ID")
-    table.add_column("Payment Key")
-    table.add_column("Status")
-    table.add_column("Balance / Total")
-    for p in data.get("payments", []):
-        table.add_row(
-            Text(str(p["provider"])),
-            Text(str(p["order_id"])),
-            Text(str(p["payment_key"])),
-            Text(str(p["status"])),
-            Text(f"{p['balance_amount']:,} / {p['total_amount']:,}"),
-        )
-    console.print(table)
+    console.print(build_payments_table(data.get("payments", [])))
 
 
 @app.command()
@@ -876,9 +726,9 @@ def reset(
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
 ) -> None:
     """Reset all sandbox state (payments, cancels, idempotency keys, faults, deliveries)."""
-    data = _request_sandbox("DELETE", "/_sandbox/reset", server=server, as_json=as_json)
+    data = request_sandbox("DELETE", "/_sandbox/reset", server=server, as_json=as_json)
     if as_json:
-        _emit_json(data)
+        emit_json(data)
     else:
         console.print("[green]Sandbox state reset complete.[/green]")
 
@@ -894,8 +744,8 @@ def verify_webhook(
 ) -> None:
     """Verify a Toss v2, PortOne V2, or NicePayments v1 webhook signature locally."""
     prov = provider.lower()
-    if prov not in {"toss", "portone", "nicepay"}:
-        _fail(
+    if prov not in WEBHOOK_PROVIDERS:
+        fail(
             SelfRecoveryError(
                 cause=f"지원하지 않는 provider입니다: {provider!r}",
                 expected="toss | portone | nicepay",
@@ -914,7 +764,7 @@ def verify_webhook(
             raise ValueError("Headers must be a JSON object.")
         header_map = {str(k): str(v) for k, v in parsed_headers.items()}
     except Exception as exc:
-        _fail(
+        fail(
             SelfRecoveryError(
                 cause=f"--headers JSON 파싱 실패: {exc}",
                 expected='유효한 JSON 객체 문자열 (예: \'{"webhook-id":"..."}\')',
@@ -940,7 +790,7 @@ def verify_webhook(
         result = verify_nicepay_webhook(raw_body=body, secret_key=secret)
 
     if not result.valid:
-        _fail(
+        fail(
             SelfRecoveryError(
                 cause=result.reason,
                 expected=f"유효한 {prov} HMAC-SHA256 서명 및 {max_age}초 이내 타임스탬프",
@@ -962,7 +812,7 @@ def verify_webhook(
         "matched_signature": result.matched_signature,
     }
     if as_json:
-        _emit_json(out)
+        emit_json(out)
     else:
         console.print(f"[green]VALID[/green] ({prov}): {result.reason}")
 

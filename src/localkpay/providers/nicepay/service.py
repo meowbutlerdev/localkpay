@@ -18,6 +18,7 @@ from localkpay.core.repository import (
     insert_cancel,
     insert_payment,
 )
+from localkpay.providers._shared import mask_card_number
 from localkpay.providers.nicepay.schemas import (
     VBANK_BANKS,
     NicePayApproveRequest,
@@ -30,13 +31,6 @@ from localkpay.providers.nicepay.schemas import (
     format_nicepay_billing_issue,
     format_nicepay_payment,
 )
-
-
-def _mask_card_number(card_no: str | None) -> str:
-    digits = "".join(ch for ch in (card_no or "") if ch.isdigit())
-    if len(digits) >= 10:
-        return f"{digits[:6]}{'*' * max(len(digits) - 10, 4)}{digits[-4:]}"
-    return "536112******1234"
 
 
 def _default_vbank_exp_date() -> str:
@@ -111,20 +105,19 @@ class NicePayService:
     def _find_billing_by_tid(
         self, tid: str, conn: sqlite3.Connection | None = None
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        sql = (
+            "SELECT * FROM billing_keys "
+            "WHERE provider = 'nicepay' AND json_extract(metadata_json, '$.tid') = ? "
+            "ORDER BY created_at ASC LIMIT 1"
+        )
         if conn is not None:
-            raw_rows = conn.execute(
-                "SELECT * FROM billing_keys WHERE provider = 'nicepay' ORDER BY created_at ASC"
-            ).fetchall()
-            rows = [dict(r) for r in raw_rows]
+            raw_row = conn.execute(sql, (tid,)).fetchone()
+            row = dict(raw_row) if raw_row is not None else None
         else:
-            rows = self._db.fetchall(
-                "SELECT * FROM billing_keys WHERE provider = 'nicepay' ORDER BY created_at ASC"
-            )
-        for row in rows:
-            meta = loads_json(row.get("metadata_json"))
-            if meta.get("tid") == tid:
-                return row, meta
-        return None
+            row = self._db.fetchone(sql, (tid,))
+        if row is None:
+            return None
+        return row, loads_json(row.get("metadata_json"))
 
     def approve_payment(
         self, tid: str, req: NicePayApproveRequest
@@ -378,7 +371,9 @@ class NicePayService:
         bid = f"BID_{uuid.uuid4().hex[:20].upper()}"
         tid = f"NPBK{uuid.uuid4().hex[:20].upper()}"
         internal_id = f"bk_{uuid.uuid4().hex[:14]}"
-        card_num = _mask_card_number(req.cardNo)
+        card_num = mask_card_number(
+            req.cardNo, default="536112******1234", min_masked=4
+        )
         meta: dict[str, Any] = {
             "tid": tid,
             "orderId": req.orderId,

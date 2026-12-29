@@ -62,3 +62,29 @@ class DomainError(Exception):
         self.message = message
         self.status_code = status_code
         self.details = details or {}
+
+
+def format_provider_error(
+    provider: str,
+    *,
+    code: str,
+    message: str,
+    nicepay_code: str | None = None,
+    kakaopay_method_code: str | None = None,
+) -> dict[str, Any]:
+    """Build a provider-compatible JSON error payload from a unified error specification."""
+    if provider == "portone":
+        return {"type": code, "message": message}
+    if provider == "kakaopay":
+        method_code = kakaopay_method_code or code
+        return {
+            "error_code": -780,
+            "error_message": message,
+            "extras": {
+                "method_result_code": method_code,
+                "method_result_message": message,
+            },
+        }
+    if provider == "nicepay":
+        return {"resultCode": nicepay_code or code, "resultMsg": message}
+    return {"code": code, "message": message}

@@ -9,6 +9,7 @@ from typing import Any
 
 from localkpay.chaos.models import FaultRule, FaultRuleCreate
 from localkpay.core.db import Database, now_utc_iso
+from localkpay.core.errors import format_provider_error
 from localkpay.core.idempotency import infer_provider_and_endpoint
 
 
@@ -144,27 +145,11 @@ def build_fault_error_body(provider: str, rule: FaultRule) -> dict[str, Any]:
         else f"Simulated PG failure ({rule.mode}, HTTP {rule.status_code})"
     )
     message = rule.error_message or default_msg
-
-    if provider == "portone":
-        return {
-            "type": rule.error_code or "PG_PROVIDER_ERROR",
-            "message": message,
-        }
-    if provider == "kakaopay":
-        return {
-            "error_code": -780,
-            "error_message": message,
-            "extras": {
-                "method_result_code": rule.error_code or str(rule.status_code),
-                "method_result_message": message,
-            },
-        }
-    if provider == "nicepay":
-        return {
-            "resultCode": rule.error_code or str(rule.status_code),
-            "resultMsg": message,
-        }
-    return {
-        "code": rule.error_code or "PROVIDER_ERROR",
-        "message": message,
-    }
+    default_code = "PG_PROVIDER_ERROR" if provider == "portone" else "PROVIDER_ERROR"
+    return format_provider_error(
+        provider,
+        code=rule.error_code or default_code,
+        message=message,
+        nicepay_code=rule.error_code or str(rule.status_code),
+        kakaopay_method_code=rule.error_code or str(rule.status_code),
+    )

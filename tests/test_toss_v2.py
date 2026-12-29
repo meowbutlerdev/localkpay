@@ -278,3 +278,39 @@ def test_toss_webhook_hmac_signature_real_bytes() -> None:
     assert not verify_toss_webhook(
         raw_body=raw_body, headers=headers, secret="wrong_secret"
     ).valid
+
+
+async def test_toss_confirm_rejects_cross_payment_key_collision(
+    client: httpx.AsyncClient,
+) -> None:
+    await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "toss",
+            "amount": 10000,
+            "order_id": "ord_collision_a",
+            "payment_key": "pk_collision_a",
+            "status": "READY",
+        },
+    )
+    await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "toss",
+            "amount": 10000,
+            "order_id": "ord_collision_b",
+            "payment_key": "pk_collision_b",
+            "status": "READY",
+        },
+    )
+    res = await client.post(
+        "/v1/payments/confirm",
+        headers=_toss_auth(),
+        json={
+            "paymentKey": "pk_collision_a",
+            "orderId": "ord_collision_b",
+            "amount": 10000,
+        },
+    )
+    assert res.status_code == 400
+    assert res.json()["code"] == "DUPLICATED_PAYMENT_KEY"

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hmac
 from typing import Any
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.security import APIKeyHeader
 
 from localkpay.core.errors import DomainError
+from localkpay.http_utils import MAX_MOCK_CHECKOUT_BODY_BYTES, read_body_limited
 from localkpay.providers.naverpay.schemas import (
     NaverPayApplyRequest,
     NaverPayCancelRequest,
@@ -164,6 +166,21 @@ def build_naverpay_router(prefix: str = "") -> APIRouter:
     return router
 
 
+async def _extract_checkout_action(request: Request) -> str:
+    raw_bytes = await read_body_limited(request, MAX_MOCK_CHECKOUT_BODY_BYTES)
+    raw = raw_bytes.decode("utf-8", errors="replace")
+    form = parse_qs(raw, keep_blank_values=False)
+    action_vals = form.get("action")
+    action = action_vals[0] if action_vals else request.query_params.get("action", "")
+    if not action:
+        raise DomainError(
+            code="InvalidAction",
+            message="action 파라미터가 필요합니다 (approve | cancel | fail).",
+            status_code=400,
+        )
+    return action
+
+
 def build_naverpay_mock_checkout_router() -> APIRouter:
     """Build unauthenticated mock checkout router for NaverPay one-time and recurrent flows."""
     router = APIRouter(tags=["naverpay-mock-checkout"])
@@ -171,12 +188,8 @@ def build_naverpay_mock_checkout_router() -> APIRouter:
     @router.get("/_mock/naverpay/checkout/{reserve_id}", response_model=None)
     def mock_checkout(
         reserve_id: str,
-        action: str | None = None,
         svc: NaverPayService = Depends(_get_service),
     ) -> Response:
-        if action:
-            redirect_url = svc.handle_checkout_action(reserve_id, action)
-            return RedirectResponse(url=redirect_url, status_code=302)
         payment = svc.get_checkout_info(reserve_id)
         html = render_naverpay_checkout_html(
             reserve_id=reserve_id,
@@ -185,15 +198,21 @@ def build_naverpay_mock_checkout_router() -> APIRouter:
         )
         return HTMLResponse(content=html, status_code=200)
 
+    @router.post("/_mock/naverpay/checkout/{reserve_id}", response_model=None)
+    async def mock_checkout_action(
+        reserve_id: str,
+        request: Request,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> Response:
+        action = await _extract_checkout_action(request)
+        redirect_url = svc.handle_checkout_action(reserve_id, action)
+        return RedirectResponse(url=redirect_url, status_code=303)
+
     @router.get("/_mock/naverpay/recurrent/{reserve_id}", response_model=None)
     def mock_recurrent_checkout(
         reserve_id: str,
-        action: str | None = None,
         svc: NaverPayService = Depends(_get_service),
     ) -> Response:
-        if action:
-            redirect_url = svc.handle_recurrent_checkout_action(reserve_id, action)
-            return RedirectResponse(url=redirect_url, status_code=302)
         info = svc.get_recurrent_checkout_info(reserve_id)
         html = render_naverpay_checkout_html(
             reserve_id=reserve_id,
@@ -201,5 +220,15 @@ def build_naverpay_mock_checkout_router() -> APIRouter:
             total_pay_amount=int(info["total_pay_amount"]),
         )
         return HTMLResponse(content=html, status_code=200)
+
+    @router.post("/_mock/naverpay/recurrent/{reserve_id}", response_model=None)
+    async def mock_recurrent_checkout_action(
+        reserve_id: str,
+        request: Request,
+        svc: NaverPayService = Depends(_get_service),
+    ) -> Response:
+        action = await _extract_checkout_action(request)
+        redirect_url = svc.handle_recurrent_checkout_action(reserve_id, action)
+        return RedirectResponse(url=redirect_url, status_code=303)
 
     return router

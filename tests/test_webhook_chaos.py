@@ -674,3 +674,50 @@ async def test_webhook_delivery_replay_e2e_toss_portone_nicepay(
         raw_body=webhook_receiver.received[0].raw_body,
         secret_key=sandbox_config.nicepay_secret_key,
     ).valid
+
+
+async def test_webhook_replay_attempt_counter_resets_after_sandbox_reset(
+    client: httpx.AsyncClient,
+    webhook_receiver: WebhookReceiverHandle,
+) -> None:
+    seed_body = {
+        "provider": "nicepay",
+        "amount": 12000,
+        "order_id": "np_reset_ord",
+        "payment_key": "NPTD_RESET_FIXED_TID",
+        "status": "paid",
+    }
+    await client.post("/_sandbox/seed", json=seed_body)
+    t1 = await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "nicepay",
+            "event": "payment.paid",
+            "id": "NPTD_RESET_FIXED_TID",
+            "url": webhook_receiver.url,
+        },
+    )
+    first_id = t1.json()["deliveries"][0]["id"]
+    r1 = await client.post(f"/_sandbox/webhooks/deliveries/{first_id}/replay")
+    assert r1.json()["delivery"]["attempt"] == 2
+    r2 = await client.post(f"/_sandbox/webhooks/deliveries/{first_id}/replay")
+    assert r2.json()["delivery"]["attempt"] == 3
+
+    # Reset sandbox and re-seed the exact same NicePay TID: attempt must restart at 2
+    reset_res = await client.delete("/_sandbox/reset")
+    assert reset_res.status_code == 200
+
+    await client.post("/_sandbox/seed", json=seed_body)
+    t2 = await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "nicepay",
+            "event": "payment.paid",
+            "id": "NPTD_RESET_FIXED_TID",
+            "url": webhook_receiver.url,
+        },
+    )
+    second_id = t2.json()["deliveries"][0]["id"]
+    r_after_reset = await client.post(f"/_sandbox/webhooks/deliveries/{second_id}/replay")
+    assert r_after_reset.status_code == 200
+    assert r_after_reset.json()["delivery"]["attempt"] == 2

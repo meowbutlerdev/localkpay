@@ -14,6 +14,7 @@ from localkpay.core.repository import (
     insert_cancel,
     insert_payment,
 )
+from localkpay.providers._shared import mask_card_number
 from localkpay.providers.portone.schemas import (
     PortOneBillingKeyPayRequest,
     PortOneCancelRequest,
@@ -27,15 +28,6 @@ from localkpay.providers.portone.schemas import (
     format_portone_payment,
     format_portone_payment_schedule,
 )
-
-
-def _mask_card_number(raw: str | None) -> str:
-    if not raw:
-        return "433012******1234"
-    digits = "".join(ch for ch in raw if ch.isdigit())
-    if len(digits) >= 10:
-        return f"{digits[:6]}{'*' * (len(digits) - 10)}{digits[-4:]}"
-    return raw
 
 
 class PortOneService:
@@ -126,9 +118,9 @@ class PortOneService:
             )
         return self._load_formatted(row)
 
-    def cancel_payment(
+    def cancel_payment_with_status(
         self, payment_id: str, req: PortOneCancelRequest
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], str]:
         with self._db.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM payments WHERE provider = 'portone' AND payment_key = ?",
@@ -201,17 +193,17 @@ class PortOneService:
             )
             formatted_cancel = format_portone_cancellation(cancel_row)
 
-        return {"cancellation": formatted_cancel}
+        return {"cancellation": formatted_cancel}, new_status
+
+    def cancel_payment(
+        self, payment_id: str, req: PortOneCancelRequest
+    ) -> dict[str, Any]:
+        result, _ = self.cancel_payment_with_status(payment_id, req)
+        return result
 
     def pay_with_billing_key(
         self, payment_id: str, req: PortOneBillingKeyPayRequest
     ) -> dict[str, Any]:
-        if "fail" in req.billingKey.lower():
-            raise DomainError(
-                code="PG_PROVIDER_ERROR",
-                message="빌링키 결제가 카드사에 의해 거절되었습니다.",
-                status_code=400,
-            )
 
         breakdown = compute_amounts(req.amount.total, req.amount.taxFree)
         now_ts = now_utc_iso()
@@ -309,7 +301,7 @@ class PortOneService:
 
         bk_id = f"bki_{uuid.uuid4().hex[:14]}"
         billing_key = f"billing-key-{uuid.uuid4().hex[:20]}"
-        masked_card = _mask_card_number(raw_card_number)
+        masked_card = mask_card_number(raw_card_number, fallback_to_raw=True)
         now_ts = now_utc_iso()
         channel_key = req.channelKey or "channel-key-localkpay"
         customer_id = (

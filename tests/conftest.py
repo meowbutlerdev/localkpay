@@ -13,6 +13,7 @@ import httpx
 import pytest
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from localkpay.app import create_app
 from localkpay.config import SandboxConfig
@@ -63,7 +64,7 @@ def webhook_receiver() -> Generator[WebhookReceiverHandle, None, None]:
     receiver_app = FastAPI()
 
     @receiver_app.post("/webhook")
-    async def receive(request: Request) -> dict[str, Any]:
+    async def receive(request: Request) -> JSONResponse:
         raw_bytes = await request.body()
         raw_text = raw_bytes.decode("utf-8")
         try:
@@ -78,7 +79,10 @@ def webhook_receiver() -> Generator[WebhookReceiverHandle, None, None]:
                 received_at=time.time(),
             )
         )
-        return {"received": True}
+        return JSONResponse(
+            content={"received": True},
+            status_code=handle.response_status,
+        )
 
     config = uvicorn.Config(
         receiver_app,

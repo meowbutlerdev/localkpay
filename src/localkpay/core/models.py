@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -11,6 +13,12 @@ from pydantic import BaseModel, Field
 from localkpay.core.errors import DomainError
 
 ProviderName = Literal["toss", "portone", "nicepay", "kakaopay", "naverpay"]
+
+_DEFAULT_ALLOWED_WEBHOOK_HOSTS = frozenset({"localhost", "host.docker.internal"})
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
 def validate_redirect_url(url: str, *, field_name: str = "url") -> str:
@@ -22,7 +30,20 @@ def validate_redirect_url(url: str, *, field_name: str = "url") -> str:
             message=f"{field_name} 값이 비어 있습니다.",
             status_code=400,
         )
-    parts = urlsplit(cleaned)
+    if _has_control_chars(cleaned) or "\\" in cleaned:
+        raise DomainError(
+            code="INVALID_REDIRECT_URL",
+            message=f"허용되지 않는 문자가 포함된 {field_name}입니다.",
+            status_code=400,
+        )
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError as exc:
+        raise DomainError(
+            code="INVALID_REDIRECT_URL",
+            message=f"유효하지 않은 {field_name} 형식입니다.",
+            status_code=400,
+        ) from exc
     if parts.scheme in {"http", "https"} and parts.netloc:
         return cleaned
     if (
@@ -37,6 +58,89 @@ def validate_redirect_url(url: str, *, field_name: str = "url") -> str:
         message=(
             f"허용되지 않는 {field_name} 형식입니다. "
             "http://, https:// URL 또는 '/'로 시작하는 상대 경로만 사용할 수 있습니다."
+        ),
+        status_code=400,
+    )
+
+
+def validate_webhook_url(
+    url: str,
+    *,
+    allowed_hosts: Sequence[str] = (),
+) -> str:
+    """Validate outbound webhook target_url against SSRF and unsafe schemes/hosts."""
+    cleaned = url.strip()
+    if not cleaned or _has_control_chars(cleaned) or "\\" in cleaned:
+        raise DomainError(
+            code="INVALID_WEBHOOK_URL",
+            message="유효하지 않은 웹훅 URL입니다.",
+            status_code=400,
+        )
+
+    try:
+        parts = urlsplit(cleaned)
+        hostname = parts.hostname
+    except ValueError as exc:
+        raise DomainError(
+            code="INVALID_WEBHOOK_URL",
+            message="유효하지 않은 웹훅 URL입니다.",
+            status_code=400,
+        ) from exc
+    if parts.scheme not in {"http", "https"} or not hostname:
+        raise DomainError(
+            code="INVALID_WEBHOOK_URL",
+            message="웹훅 URL은 http:// 또는 https:// 형식의 유효한 호스트여야 합니다.",
+            status_code=400,
+        )
+    if parts.username is not None or parts.password is not None:
+        raise DomainError(
+            code="INVALID_WEBHOOK_URL",
+            message="웹훅 URL에는 사용자 인증 정보(user:pass@)를 포함할 수 없습니다.",
+            status_code=400,
+        )
+
+    host = hostname.lower().rstrip(".")
+    normalized_allowlist = {h.strip().lower().rstrip(".") for h in allowed_hosts if h.strip()}
+    allow_wildcard = "*" in normalized_allowlist
+
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+
+    if ip is not None:
+        if ip.is_loopback:
+            return cleaned
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+            raise DomainError(
+                code="WEBHOOK_URL_BLOCKED",
+                message=f"보안 정책상 허용되지 않는 웹훅 대상 IP입니다: {host}",
+                status_code=400,
+            )
+        if allow_wildcard or host in normalized_allowlist:
+            return cleaned
+        raise DomainError(
+            code="WEBHOOK_URL_BLOCKED",
+            message=(
+                f"로컬 루프백 외 웹훅 대상 호스트({host})는 기본 차단됩니다. "
+                "필요 시 --webhook-allowed-hosts 옵션으로 명시적으로 허용하세요."
+            ),
+            status_code=400,
+        )
+
+    is_local_domain = (
+        host in _DEFAULT_ALLOWED_WEBHOOK_HOSTS
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+    )
+    if is_local_domain or allow_wildcard or host in normalized_allowlist:
+        return cleaned
+
+    raise DomainError(
+        code="WEBHOOK_URL_BLOCKED",
+        message=(
+            f"로컬 외 웹훅 대상 호스트({host})는 기본 차단됩니다. "
+            "필요 시 --webhook-allowed-hosts 옵션으로 명시적으로 허용하세요."
         ),
         status_code=400,
     )

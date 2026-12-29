@@ -10,6 +10,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Any
+from urllib.parse import parse_qsl, urlencode
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,13 +23,18 @@ from localkpay.admin.router import router as admin_router
 from localkpay.chaos.engine import ChaosEngine, build_fault_error_body
 from localkpay.config import SandboxConfig
 from localkpay.core.db import Database, dumps_json, now_utc_iso
-from localkpay.core.errors import DomainError
+from localkpay.core.errors import DomainError, format_provider_error
 from localkpay.core.idempotency import (
     IdempotencyStore,
     hash_request_body,
     infer_provider_and_endpoint,
 )
-from localkpay.core.scenarios import ScenarioDefinition, apply_scenario_sync_parts
+from localkpay.core.models import validate_webhook_url
+from localkpay.http_utils import MAX_REQUEST_BODY_BYTES as MAX_REQUEST_BODY_BYTES
+from localkpay.http_utils import (
+    PayloadTooLargeError,
+    read_body_limited,
+)
 from localkpay.providers.kakaopay.router import (
     build_kakaopay_mock_checkout_router,
     build_kakaopay_router,
@@ -40,6 +46,7 @@ from localkpay.providers.naverpay.router import (
 from localkpay.providers.nicepay.router import build_nicepay_router
 from localkpay.providers.portone.router import build_portone_router
 from localkpay.providers.toss.router import build_toss_router
+from localkpay.scenarios import ScenarioDefinition, apply_scenario_sync_parts
 from localkpay.webhooks.dispatcher import WebhookDispatcher
 
 OPENAPI_TAGS: list[dict[str, str]] = [
@@ -96,25 +103,17 @@ OPENAPI_TAGS: list[dict[str, str]] = [
 ]
 
 
-def _build_idempotency_conflict_body(provider: str, idempotency_key: str) -> dict[str, object]:
+def _build_idempotency_conflict_body(provider: str, idempotency_key: str) -> dict[str, Any]:
     message = (
         f"Idempotency-Key '{idempotency_key}' was already used "
         "with a different request payload."
     )
-    if provider == "portone":
-        return {"type": "IDEMPOTENCY_KEY_CONFLICT", "message": message}
-    if provider == "kakaopay":
-        return {
-            "error_code": -780,
-            "error_message": message,
-            "extras": {
-                "method_result_code": "IDEMPOTENCY_KEY_CONFLICT",
-                "method_result_message": message,
-            },
-        }
-    if provider == "nicepay":
-        return {"resultCode": "4090", "resultMsg": message}
-    return {"code": "IDEMPOTENCY_KEY_CONFLICT", "message": message}
+    return format_provider_error(
+        provider,
+        code="IDEMPOTENCY_KEY_CONFLICT",
+        message=message,
+        nicepay_code="4090",
+    )
 
 
 logger = logging.getLogger(__name__)
@@ -135,20 +134,68 @@ _SENSITIVE_BODY_KEYS = frozenset(
         "cardno",
         "cardnumber",
         "card_number",
+        "number",
         "cardpw",
         "cardpassword",
         "card_password",
+        "expyear",
+        "exp_year",
+        "expmonth",
+        "exp_month",
+        "cardexpirationyear",
+        "cardexpirationmonth",
+        "expirationyear",
+        "expirationmonth",
         "idno",
         "id_no",
         "encdata",
         "secretkey",
         "secret_key",
+        "cidsecret",
+        "cid_secret",
+        "authkey",
+        "auth_key",
+        "accountnumber",
+        "account_number",
+        "refundaccount",
+        "refund_account",
         "password",
         "cvc",
         "cvv",
         "billingpw",
     }
 )
+
+
+
+_CSP_DEFAULT_HTML = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+_CSP_SWAGGER_DOCS = (
+    "default-src 'self' https://cdn.jsdelivr.net; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "img-src 'self' data: https://fastapi.tiangolo.com https://cdn.jsdelivr.net; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'"
+)
+
+
+def _apply_security_headers(response: Response, path: str) -> Response:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    content_type = (response.headers.get("content-type") or "").lower()
+    if "text/html" in content_type:
+        csp = _CSP_SWAGGER_DOCS if path == "/docs" else _CSP_DEFAULT_HTML
+        response.headers.setdefault("Content-Security-Policy", csp)
+    return response
 
 
 def _sanitize_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -183,6 +230,14 @@ def _sanitize_body_text(raw_bytes: bytes, max_len: int = 16384) -> str:
     try:
         parsed = json.loads(text)
     except (ValueError, TypeError):
+        if "=" in text and "\n" not in text:
+            pairs = parse_qsl(text, keep_blank_values=True)
+            if pairs and any(k.lower() in _SENSITIVE_BODY_KEYS for k, _ in pairs):
+                redacted_pairs = [
+                    (k, "[REDACTED]" if k.lower() in _SENSITIVE_BODY_KEYS else v)
+                    for k, v in pairs
+                ]
+                return urlencode(redacted_pairs)[:max_len]
         return text[:max_len]
     if isinstance(parsed, (dict, list)):
         return dumps_json(_sanitize_json_value(parsed))[:max_len]
@@ -197,6 +252,10 @@ def create_app(
 ) -> FastAPI:
     """Create and configure a stateful localkpay FastAPI instance."""
     cfg = config or SandboxConfig()
+    if cfg.webhook_url:
+        cfg.webhook_url = validate_webhook_url(
+            cfg.webhook_url, allowed_hosts=cfg.webhook_allowed_hosts
+        )
     db = Database(cfg.normalized_db_path)
     chaos = ChaosEngine(db)
     idempotency = IdempotencyStore(db)
@@ -300,21 +359,7 @@ def create_app(
     @app.exception_handler(DomainError)
     async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
         provider, _ = infer_provider_and_endpoint(request.url.path)
-        if provider == "portone":
-            body: dict[str, object] = {"type": exc.code, "message": exc.message}
-        elif provider == "kakaopay":
-            body = {
-                "error_code": -780,
-                "error_message": exc.message,
-                "extras": {
-                    "method_result_code": exc.code,
-                    "method_result_message": exc.message,
-                },
-            }
-        elif provider == "nicepay":
-            body = {"resultCode": exc.code, "resultMsg": exc.message}
-        else:
-            body = {"code": exc.code, "message": exc.message}
+        body = format_provider_error(provider, code=exc.code, message=exc.message)
         return JSONResponse(status_code=exc.status_code, content=body)
 
     @app.middleware("http")
@@ -335,7 +380,25 @@ def create_app(
                 "/openapi.json",
             }
         ):
-            return await call_next(request)
+            return _apply_security_headers(await call_next(request), path)
+
+        content_length_hdr = request.headers.get("content-length")
+        if content_length_hdr:
+            try:
+                if int(content_length_hdr) > MAX_REQUEST_BODY_BYTES:
+                    return _apply_security_headers(
+                        JSONResponse(
+                            status_code=413,
+                            content=format_provider_error(
+                                infer_provider_and_endpoint(path)[0],
+                                code="PAYLOAD_TOO_LARGE",
+                                message="요청 본문이 허용 크기를 초과했습니다.",
+                            ),
+                        ),
+                        path,
+                    )
+            except ValueError:
+                pass
 
         started = time.perf_counter()
         provider, norm_endpoint = infer_provider_and_endpoint(path)
@@ -398,7 +461,15 @@ def create_app(
             nonlocal idempotency_outcome, fault_mode, raw_body
             request_hash: str | None = None
             if is_idempotent_post and idempotency_key:
-                raw_body = await request.body()
+                try:
+                    raw_body = await read_body_limited(request, MAX_REQUEST_BODY_BYTES)
+                except PayloadTooLargeError as exc:
+                    return JSONResponse(
+                        status_code=exc.status_code,
+                        content=format_provider_error(
+                            provider, code=exc.code, message=exc.message
+                        ),
+                    )
                 request_hash = hash_request_body(raw_body)
                 lookup = idempotency.check(
                     provider=provider,
@@ -446,7 +517,15 @@ def create_app(
                     )
 
             if raw_body is None:
-                raw_body = await request.body()
+                try:
+                    raw_body = await read_body_limited(request, MAX_REQUEST_BODY_BYTES)
+                except PayloadTooLargeError as exc:
+                    return JSONResponse(
+                        status_code=exc.status_code,
+                        content=format_provider_error(
+                            provider, code=exc.code, message=exc.message
+                        ),
+                    )
             response = await call_next(request)
 
             # Read response body so we can both save idempotency and handle commit_then_fail
@@ -517,7 +596,7 @@ def create_app(
             resp_headers=resp_headers,
             resp_bytes=resp_bytes,
         )
-        return final_response
+        return _apply_security_headers(final_response, path)
 
     # Register CORSMiddleware after sandbox_middleware so Starlette's LIFO stack
     # runs CORS outermost (handling OPTIONS preflight and adding CORS headers to
