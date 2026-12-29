@@ -352,6 +352,40 @@ def trigger(
         console.print(f"[green]Triggered[/green] {len(deliveries)} webhook delivery(ies).")
 
 
+@app.command()
+def replay(
+    delivery_id: str = typer.Option(..., "--id", help="Webhook delivery ID (e.g. whd_...)."),
+    url: str | None = typer.Option(None, "--url", help="Override target webhook URL."),
+    resign: bool = typer.Option(
+        True,
+        "--resign/--no-resign",
+        help="Re-sign with fresh timestamp (default) or replay original headers/body verbatim.",
+    ),
+    server: str | None = typer.Option(None, "--server", help="Sandbox server URL."),
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
+) -> None:
+    """Replay a single recorded webhook delivery by its delivery ID."""
+    payload: dict[str, Any] = {"resign": resign}
+    if url:
+        payload["url"] = url
+    data = _request_sandbox(
+        "POST",
+        f"/_sandbox/webhooks/deliveries/{delivery_id}/replay",
+        server=server,
+        as_json=as_json,
+        json_body=payload,
+    )
+    if as_json:
+        _emit_json(data)
+    else:
+        delivery = data.get("delivery", {})
+        status = delivery.get("response_status") or "ERR"
+        console.print(
+            f"[green]Replayed[/green] {delivery_id} -> {delivery.get('id')} "
+            f"(attempt=#{delivery.get('attempt')}, status={status}, resign={resign})"
+        )
+
+
 @fault_app.command("add")
 def fault_add(
     path: str = typer.Option(..., "--path", help="Endpoint path or glob pattern."),

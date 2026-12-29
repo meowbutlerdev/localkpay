@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from datetime import UTC, datetime, timedelta, timezone
@@ -16,6 +17,7 @@ from localkpay.providers.nicepay.schemas import format_nicepay_payment
 from localkpay.providers.toss.schemas import format_toss_payment
 from localkpay.webhooks.signer import (
     corrupt_signature_value,
+    sign_nicepay_signature,
     sign_portone_webhook,
     sign_toss_webhook,
 )
@@ -353,6 +355,110 @@ class WebhookDispatcher:
                     results.append(delivery)
 
         return results
+
+    async def replay(
+        self,
+        delivery_id: str,
+        *,
+        target_url: str | None = None,
+        resign: bool = True,
+        timeout_sec: float | None = None,
+    ) -> dict[str, Any]:
+        """Replay a recorded webhook delivery, optionally re-signing with a fresh timestamp."""
+        row = self._db.fetchone(
+            "SELECT * FROM webhook_deliveries WHERE id = ?",
+            (delivery_id,),
+        )
+        if row is None:
+            raise DomainError(
+                code="DELIVERY_NOT_FOUND",
+                message=f"웹훅 전달 이력을 찾을 수 없습니다: {delivery_id}",
+                status_code=404,
+            )
+
+        provider_raw = str(row["provider"])
+        if provider_raw not in {"toss", "portone", "nicepay"}:
+            raise DomainError(
+                code="UNSUPPORTED_WEBHOOK_PROVIDER",
+                message=f"재전송을 지원하지 않는 provider입니다: {provider_raw}",
+                status_code=400,
+            )
+        provider: Literal["toss", "portone", "nicepay"] = (
+            "toss"
+            if provider_raw == "toss"
+            else "nicepay"
+            if provider_raw == "nicepay"
+            else "portone"
+        )
+
+        url = (target_url or "").strip() or str(row["target_url"])
+        if not url:
+            raise DomainError(
+                code="WEBHOOK_URL_MISSING",
+                message="재전송할 웹훅 수신 URL이 비어 있습니다.",
+                status_code=400,
+            )
+
+        event_id = str(row["event_id"])
+        event_type = str(row["event_type"])
+        raw_body = str(row["request_body"] or "")
+        orig_headers_raw = loads_json(row.get("request_headers_json"))
+        headers: dict[str, str] = {str(k): str(v) for k, v in orig_headers_raw.items()}
+
+        max_row = self._db.fetchone(
+            "SELECT MAX(attempt) AS max_attempt FROM webhook_deliveries "
+            "WHERE provider = ? AND event_id = ?",
+            (provider, event_id),
+        )
+        prev_max = (
+            int(max_row["max_attempt"])
+            if max_row and max_row["max_attempt"] is not None
+            else 0
+        )
+        next_attempt = max(int(row.get("attempt") or 1), prev_max) + 1
+
+        if resign:
+            if provider == "nicepay":
+                try:
+                    parsed = json.loads(raw_body)
+                except Exception:
+                    parsed = None
+                if isinstance(parsed, dict):
+                    tid = str(parsed.get("tid") or "")
+                    edi_date = str(parsed.get("ediDate") or "")
+                    amount_raw = parsed.get("amount")
+                    if tid and edi_date and amount_raw is not None:
+                        try:
+                            parsed["signature"] = sign_nicepay_signature(
+                                tid, int(amount_raw), edi_date, self._config.nicepay_secret_key
+                            )
+                            raw_body = dumps_json(parsed)
+                        except (TypeError, ValueError):
+                            pass
+            headers = self._build_headers(
+                provider=provider,
+                raw_body=raw_body,
+                stable_event_id=event_id,
+                retry_count=next_attempt - 1,
+                corrupt_signature=False,
+                stale_timestamp_sec=0,
+                extra_secrets=None,
+            )
+
+        effective_timeout = (
+            self.MANUAL_WEBHOOK_TIMEOUT_SEC if timeout_sec is None else timeout_sec
+        )
+        async with httpx.AsyncClient(timeout=effective_timeout) as http:
+            return await self._send_once(
+                http=http,
+                provider=provider,
+                event_type=event_type,
+                event_id=event_id,
+                target_url=url,
+                headers=headers,
+                raw_body=raw_body,
+                attempt=next_attempt,
+            )
 
     def _build_headers(
         self,
