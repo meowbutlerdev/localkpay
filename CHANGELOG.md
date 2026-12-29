@@ -4,6 +4,17 @@
 
 이 문서는 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 형식을 따르며, 이 프로젝트는 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)을 준수합니다.
 
+## [2.0.0](https://github.com/meowbutlerdev/localkpay/compare/v1.3.0...v2.0.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* 코드 리뷰 리팩터링 및 보안 감사 취약점 일괄 수정 ([#25](https://github.com/meowbutlerdev/localkpay/issues/25))
+
+### Fixed
+
+* 코드 리뷰 리팩터링 및 보안 감사 취약점 일괄 수정 ([#25](https://github.com/meowbutlerdev/localkpay/issues/25)) ([561c373](https://github.com/meowbutlerdev/localkpay/commit/561c37382f1152d40bef96b95d089398beed1de6))
+
 ## [1.3.0](https://github.com/meowbutlerdev/localkpay/compare/v1.2.0...v1.3.0) (2026-12-29)
 
 
