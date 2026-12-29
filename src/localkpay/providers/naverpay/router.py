@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.security import APIKeyHeader
 
 from localkpay.core.errors import DomainError
+from localkpay.http_utils import MAX_MOCK_CHECKOUT_BODY_BYTES, read_body_limited
 from localkpay.providers.naverpay.schemas import (
     NaverPayApplyRequest,
     NaverPayCancelRequest,
@@ -166,7 +167,8 @@ def build_naverpay_router(prefix: str = "") -> APIRouter:
 
 
 async def _extract_checkout_action(request: Request) -> str:
-    raw = (await request.body()).decode("utf-8", errors="replace")
+    raw_bytes = await read_body_limited(request, MAX_MOCK_CHECKOUT_BODY_BYTES)
+    raw = raw_bytes.decode("utf-8", errors="replace")
     form = parse_qs(raw, keep_blank_values=False)
     action_vals = form.get("action")
     action = action_vals[0] if action_vals else request.query_params.get("action", "")

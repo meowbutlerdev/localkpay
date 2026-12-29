@@ -36,7 +36,14 @@ def validate_redirect_url(url: str, *, field_name: str = "url") -> str:
             message=f"허용되지 않는 문자가 포함된 {field_name}입니다.",
             status_code=400,
         )
-    parts = urlsplit(cleaned)
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError as exc:
+        raise DomainError(
+            code="INVALID_REDIRECT_URL",
+            message=f"유효하지 않은 {field_name} 형식입니다.",
+            status_code=400,
+        ) from exc
     if parts.scheme in {"http", "https"} and parts.netloc:
         return cleaned
     if (
@@ -70,8 +77,16 @@ def validate_webhook_url(
             status_code=400,
         )
 
-    parts = urlsplit(cleaned)
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
+    try:
+        parts = urlsplit(cleaned)
+        hostname = parts.hostname
+    except ValueError as exc:
+        raise DomainError(
+            code="INVALID_WEBHOOK_URL",
+            message="유효하지 않은 웹훅 URL입니다.",
+            status_code=400,
+        ) from exc
+    if parts.scheme not in {"http", "https"} or not hostname:
         raise DomainError(
             code="INVALID_WEBHOOK_URL",
             message="웹훅 URL은 http:// 또는 https:// 형식의 유효한 호스트여야 합니다.",
@@ -84,7 +99,7 @@ def validate_webhook_url(
             status_code=400,
         )
 
-    host = parts.hostname.lower().rstrip(".")
+    host = hostname.lower().rstrip(".")
     normalized_allowlist = {h.strip().lower().rstrip(".") for h in allowed_hosts if h.strip()}
     allow_wildcard = "*" in normalized_allowlist
 

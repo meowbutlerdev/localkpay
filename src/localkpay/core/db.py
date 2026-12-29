@@ -172,6 +172,7 @@ class Database:
             parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._reset_hooks: list[Callable[[], None]] = []
+        self._pending_reset_hooks = False
         self._conn = sqlite3.connect(
             db_path,
             check_same_thread=False,
@@ -209,14 +210,22 @@ class Database:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Execute statements inside an atomic SQLite transaction."""
+        hooks_to_run: list[Callable[[], None]] = []
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE;")
+            self._pending_reset_hooks = False
             try:
                 yield self._conn
                 self._conn.execute("COMMIT;")
             except Exception:
+                self._pending_reset_hooks = False
                 self._conn.execute("ROLLBACK;")
                 raise
+            if self._pending_reset_hooks:
+                self._pending_reset_hooks = False
+                hooks_to_run = list(self._reset_hooks)
+        for hook in hooks_to_run:
+            hook()
 
     def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
         with self._lock:
@@ -250,13 +259,11 @@ class Database:
 
         if conn is not None:
             _clear(conn)
+            self._pending_reset_hooks = True
         else:
             with self.transaction() as tx_conn:
                 _clear(tx_conn)
-        with self._lock:
-            hooks = list(self._reset_hooks)
-        for hook in hooks:
-            hook()
+                self._pending_reset_hooks = True
 
     def close(self) -> None:
         with self._lock:

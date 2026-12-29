@@ -29,6 +29,12 @@ from localkpay.core.idempotency import (
     hash_request_body,
     infer_provider_and_endpoint,
 )
+from localkpay.core.models import validate_webhook_url
+from localkpay.http_utils import MAX_REQUEST_BODY_BYTES as MAX_REQUEST_BODY_BYTES
+from localkpay.http_utils import (
+    PayloadTooLargeError,
+    read_body_limited,
+)
 from localkpay.providers.kakaopay.router import (
     build_kakaopay_mock_checkout_router,
     build_kakaopay_router,
@@ -160,7 +166,7 @@ _SENSITIVE_BODY_KEYS = frozenset(
     }
 )
 
-MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
+
 
 _CSP_DEFAULT_HTML = (
     "default-src 'self'; "
@@ -246,6 +252,10 @@ def create_app(
 ) -> FastAPI:
     """Create and configure a stateful localkpay FastAPI instance."""
     cfg = config or SandboxConfig()
+    if cfg.webhook_url:
+        cfg.webhook_url = validate_webhook_url(
+            cfg.webhook_url, allowed_hosts=cfg.webhook_allowed_hosts
+        )
     db = Database(cfg.normalized_db_path)
     chaos = ChaosEngine(db)
     idempotency = IdempotencyStore(db)
@@ -451,7 +461,15 @@ def create_app(
             nonlocal idempotency_outcome, fault_mode, raw_body
             request_hash: str | None = None
             if is_idempotent_post and idempotency_key:
-                raw_body = await request.body()
+                try:
+                    raw_body = await read_body_limited(request, MAX_REQUEST_BODY_BYTES)
+                except PayloadTooLargeError as exc:
+                    return JSONResponse(
+                        status_code=exc.status_code,
+                        content=format_provider_error(
+                            provider, code=exc.code, message=exc.message
+                        ),
+                    )
                 request_hash = hash_request_body(raw_body)
                 lookup = idempotency.check(
                     provider=provider,
@@ -499,16 +517,15 @@ def create_app(
                     )
 
             if raw_body is None:
-                raw_body = await request.body()
-            if len(raw_body) > MAX_REQUEST_BODY_BYTES:
-                return JSONResponse(
-                    status_code=413,
-                    content=format_provider_error(
-                        provider,
-                        code="PAYLOAD_TOO_LARGE",
-                        message="요청 본문이 허용 크기를 초과했습니다.",
-                    ),
-                )
+                try:
+                    raw_body = await read_body_limited(request, MAX_REQUEST_BODY_BYTES)
+                except PayloadTooLargeError as exc:
+                    return JSONResponse(
+                        status_code=exc.status_code,
+                        content=format_provider_error(
+                            provider, code=exc.code, message=exc.message
+                        ),
+                    )
             response = await call_next(request)
 
             # Read response body so we can both save idempotency and handle commit_then_fail

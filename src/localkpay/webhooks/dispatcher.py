@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 import uuid
@@ -25,6 +26,8 @@ from localkpay.webhooks.signer import (
     sign_toss_webhook,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class WebhookDispatcher:
     """Delivers signed webhooks asynchronously and records every attempt in SQLite."""
@@ -34,15 +37,23 @@ class WebhookDispatcher:
         self._config = config
         self._attempt_lock = threading.Lock()
         self._allocated_attempts: dict[tuple[str, str], int] = {}
+        self._in_flight_counts: dict[tuple[str, str], int] = {}
         self._db.register_reset_hook(self.clear_state)
 
     def clear_state(self) -> None:
-        """Clear cached attempt counters when sandbox state is reset."""
+        """Clear idle cached attempt counters while preserving in-flight reservations."""
         with self._attempt_lock:
-            self._allocated_attempts.clear()
+            for key in list(self._allocated_attempts):
+                if self._in_flight_counts.get(key, 0) <= 0:
+                    del self._allocated_attempts[key]
 
     def _allocate_next_attempt(
-        self, provider: str, event_id: str, base_attempt: int
+        self,
+        provider: str,
+        event_id: str,
+        base_attempt: int,
+        *,
+        track_in_flight: bool = False,
     ) -> int:
         key = (provider, event_id)
         with self._attempt_lock:
@@ -59,7 +70,18 @@ class WebhookDispatcher:
             prev_allocated = self._allocated_attempts.get(key, 0)
             next_attempt = max(base_attempt, db_max, prev_allocated) + 1
             self._allocated_attempts[key] = next_attempt
+            if track_in_flight:
+                self._in_flight_counts[key] = self._in_flight_counts.get(key, 0) + 1
             return next_attempt
+
+    def _release_in_flight(self, provider: str, event_id: str) -> None:
+        key = (provider, event_id)
+        with self._attempt_lock:
+            remaining = self._in_flight_counts.get(key, 1) - 1
+            if remaining <= 0:
+                self._in_flight_counts.pop(key, None)
+            else:
+                self._in_flight_counts[key] = remaining
 
     def _find_payment(self, provider: str, payment_ref: str) -> dict[str, Any]:
         row = self._db.fetchone(
@@ -305,13 +327,23 @@ class WebhookDispatcher:
         """
         if not self._config.auto_webhook or not self._config.webhook_url:
             return []
-        return await self.trigger(
-            provider=provider,
-            event=event,
-            payment_ref=payment_ref,
-            target_url=self._config.webhook_url,
-            timeout_sec=self.AUTO_WEBHOOK_TIMEOUT_SEC,
-        )
+        try:
+            return await self.trigger(
+                provider=provider,
+                event=event,
+                payment_ref=payment_ref,
+                target_url=self._config.webhook_url,
+                timeout_sec=self.AUTO_WEBHOOK_TIMEOUT_SEC,
+            )
+        except DomainError as exc:
+            logger.warning(
+                "Auto-webhook skipped for %s %s (%s): %s",
+                provider,
+                payment_ref,
+                exc.code,
+                exc.message,
+            )
+            return []
 
     async def trigger(
         self,
@@ -446,54 +478,59 @@ class WebhookDispatcher:
         headers: dict[str, str] = {str(k): str(v) for k, v in orig_headers_raw.items()}
 
         next_attempt = self._allocate_next_attempt(
-            provider, event_id, int(row.get("attempt") or 1)
+            provider, event_id, int(row.get("attempt") or 1), track_in_flight=True
         )
+        try:
+            if resign:
+                if provider == "nicepay":
+                    try:
+                        parsed = json.loads(raw_body)
+                    except Exception:
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        tid = str(parsed.get("tid") or "")
+                        edi_date = str(parsed.get("ediDate") or "")
+                        amount_raw = parsed.get("amount")
+                        if tid and edi_date and amount_raw is not None:
+                            try:
+                                parsed["signature"] = sign_nicepay_signature(
+                                    tid,
+                                    int(amount_raw),
+                                    edi_date,
+                                    self._config.nicepay_secret_key,
+                                )
+                                raw_body = dumps_json(parsed)
+                            except (TypeError, ValueError):
+                                pass
+                headers = self._build_headers(
+                    provider=provider,
+                    raw_body=raw_body,
+                    stable_event_id=event_id,
+                    retry_count=next_attempt - 1,
+                    corrupt_signature=False,
+                    stale_timestamp_sec=0,
+                    extra_secrets=None,
+                )
 
-        if resign:
-            if provider == "nicepay":
-                try:
-                    parsed = json.loads(raw_body)
-                except Exception:
-                    parsed = None
-                if isinstance(parsed, dict):
-                    tid = str(parsed.get("tid") or "")
-                    edi_date = str(parsed.get("ediDate") or "")
-                    amount_raw = parsed.get("amount")
-                    if tid and edi_date and amount_raw is not None:
-                        try:
-                            parsed["signature"] = sign_nicepay_signature(
-                                tid, int(amount_raw), edi_date, self._config.nicepay_secret_key
-                            )
-                            raw_body = dumps_json(parsed)
-                        except (TypeError, ValueError):
-                            pass
-            headers = self._build_headers(
-                provider=provider,
-                raw_body=raw_body,
-                stable_event_id=event_id,
-                retry_count=next_attempt - 1,
-                corrupt_signature=False,
-                stale_timestamp_sec=0,
-                extra_secrets=None,
+            effective_timeout = (
+                self.MANUAL_WEBHOOK_TIMEOUT_SEC if timeout_sec is None else timeout_sec
             )
-
-        effective_timeout = (
-            self.MANUAL_WEBHOOK_TIMEOUT_SEC if timeout_sec is None else timeout_sec
-        )
-        async with httpx.AsyncClient(
-            timeout=effective_timeout, follow_redirects=False
-        ) as http:
-            return await self._send_once(
-                http=http,
-                provider=provider,
-                event_type=event_type,
-                event_id=event_id,
-                target_url=url,
-                headers=headers,
-                raw_body=raw_body,
-                attempt=next_attempt,
-                timeout_sec=effective_timeout,
-            )
+            async with httpx.AsyncClient(
+                timeout=effective_timeout, follow_redirects=False
+            ) as http:
+                return await self._send_once(
+                    http=http,
+                    provider=provider,
+                    event_type=event_type,
+                    event_id=event_id,
+                    target_url=url,
+                    headers=headers,
+                    raw_body=raw_body,
+                    attempt=next_attempt,
+                    timeout_sec=effective_timeout,
+                )
+        finally:
+            self._release_in_flight(provider, event_id)
 
     def _build_headers(
         self,
