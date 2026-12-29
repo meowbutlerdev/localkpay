@@ -653,3 +653,117 @@ def test_cli_scenario_timeout_budget_and_validation() -> None:
         cli_app, ["scenario", "apply", "--preset", "net-cancel-504", "--timeout", "0", "--json"]
     )
     assert r_bad_timeout.exit_code == EXIT_USAGE_ERROR
+
+
+async def test_lifespan_shutdown_records_cancelled_in_flight_webhook_delivery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from localkpay.core.db import Database
+    from localkpay.core.scenarios import ScenarioDefinition, ScenarioWebhookTrigger, SeedRequest
+
+    db_file = tmp_path / "shutdown_cancel.db"
+    cfg = SandboxConfig(db_path=str(db_file))
+    scenario = ScenarioDefinition(
+        name="shutdown-cancel-test",
+        reset=True,
+        seeds=[
+            SeedRequest(
+                provider="toss",
+                amount=15000,
+                order_id="ord_cancel_lifespan_1",
+                status="DONE",
+            )
+        ],
+        webhooks=[
+            ScenarioWebhookTrigger(
+                provider="toss",
+                event="payment.paid",
+                id="ord_cancel_lifespan_1",
+                url="http://slow-receiver.local/wh",
+            )
+        ],
+    )
+
+    started_evt = asyncio.Event()
+
+    async def slow_post(self: httpx.AsyncClient, *args: object, **kwargs: object) -> httpx.Response:
+        started_evt.set()
+        await asyncio.sleep(60)
+        return httpx.Response(200)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", slow_post)
+
+    app = create_app(cfg, initial_scenario=scenario)
+    async with app.router.lifespan_context(app):
+        await asyncio.wait_for(started_evt.wait(), timeout=2.0)
+        # Exiting lifespan cancels in-flight startup_webhook_task before closing DB
+
+    # Verify the cancelled attempt was persisted before DB closed
+    check_db = Database(str(db_file))
+    try:
+        rows = check_db.fetchall("SELECT * FROM webhook_deliveries")
+        assert len(rows) == 1
+        assert rows[0]["success"] == 0
+        assert "cancelled" in str(rows[0]["error"]).lower()
+    finally:
+        check_db.close()
+
+
+async def test_webhook_send_once_enforces_total_wall_clock_timeout(
+    sandbox_config: SandboxConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from localkpay.core.db import Database
+    from localkpay.core.scenarios import SeedRequest, seed_payment_record
+    from localkpay.webhooks.dispatcher import WebhookDispatcher
+
+    async def hanging_post(
+        self: httpx.AsyncClient, *args: object, **kwargs: object
+    ) -> httpx.Response:
+        await asyncio.sleep(10)
+        return httpx.Response(200)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", hanging_post)
+
+    db = Database(":memory:")
+    try:
+        seed_payment_record(
+            db,
+            SeedRequest(provider="toss", amount=10000, order_id="ord_wall_to_1", status="DONE"),
+        )
+        dispatcher = WebhookDispatcher(db, sandbox_config)
+        deliveries = await dispatcher.trigger(
+            provider="toss",
+            event="payment.paid",
+            payment_ref="ord_wall_to_1",
+            target_url="http://hang.local/wh",
+            timeout_sec=0.05,
+        )
+        assert len(deliveries) == 1
+        assert deliveries[0]["success"] is False
+        assert "timed out after 0.05s" in str(deliveries[0]["error"])
+    finally:
+        db.close()
+
+
+def test_cli_request_timeout_message_mentions_commit_and_inspect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_timeout(self: httpx.Client, *args: object, **kwargs: object) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(httpx.Client, "request", raise_timeout)
+    res = runner.invoke(
+        cli_app,
+        ["scenario", "apply", "--preset", "net-cancel-504", "--timeout", "1", "--json"],
+    )
+    assert res.exit_code == 3
+    payload = json.loads(res.stdout)
+    assert payload["ok"] is False
+    assert "커밋했을 수 있습니다" in payload["error"]["cause"]
+    assert "localkpay inspect" in payload["error"]["recovery"]

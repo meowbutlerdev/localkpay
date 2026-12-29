@@ -129,7 +129,25 @@ def _request_sandbox(
     try:
         with httpx.Client(timeout=timeout) as client:
             resp = client.request(method, url, json=json_body, params=params)
-    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+    except httpx.TimeoutException as exc:
+        _fail(
+            SelfRecoveryError(
+                cause=(
+                    f"localkpay 샌드박스 서버({base}) 응답이 {timeout:g}초 내에 "
+                    f"완료되지 않았습니다: {exc} "
+                    "(서버가 이미 시드·장애 규칙·웹훅 변경을 커밋했을 수 있습니다.)"
+                ),
+                expected=f"{timeout:g}초 이내 완료되는 샌드박스 API 응답",
+                recovery=(
+                    f"localkpay inspect --server {base} --json "
+                    f"및 localkpay inspect --deliveries --server {base} --json 으로 "
+                    "현재 적용 상태를 확인하세요."
+                ),
+                exit_code=EXIT_CONNECTION_ERROR,
+            ),
+            as_json=as_json,
+        )
+    except (httpx.ConnectError, httpx.NetworkError) as exc:
         _fail(
             SelfRecoveryError(
                 cause=f"localkpay 샌드박스 서버({base})에 연결할 수 없습니다: {exc}",
