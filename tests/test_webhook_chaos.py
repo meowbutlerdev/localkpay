@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -11,7 +12,9 @@ import httpx
 from localkpay.config import SandboxConfig
 from localkpay.core.db import dumps_json
 from localkpay.webhooks.signer import (
+    corrupt_signature_value,
     sign_toss_webhook,
+    verify_nicepay_webhook,
     verify_portone_webhook,
     verify_toss_webhook,
 )
@@ -491,3 +494,183 @@ async def test_portone_verify_malformed_whsec_secret_returns_invalid(
     )
     assert non_ascii_resp.status_code == 200
     assert non_ascii_resp.json()["valid"] is False
+
+
+def test_corrupt_signature_value_invalidates_case_insensitive_hex() -> None:
+    for suffix in ("a", "A", "0", "1", "f", "F", "="):
+        orig = "deadbeef" * 7 + "1234567" + suffix
+        corrupted = corrupt_signature_value(orig)
+        assert corrupted != orig
+        assert corrupted.lower() != orig.lower()
+
+
+async def test_webhook_delivery_replay_not_found_and_dashboard_ui(
+    client: httpx.AsyncClient,
+) -> None:
+    missing = await client.post("/_sandbox/webhooks/deliveries/whd_missing/replay")
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "DELIVERY_NOT_FOUND"
+
+    dash = await client.get("/")
+    assert dash.status_code == 200
+    assert "replayDelivery" in dash.text
+    assert "재전송" in dash.text
+
+
+async def test_webhook_delivery_replay_e2e_toss_portone_nicepay(
+    client: httpx.AsyncClient,
+    webhook_receiver: WebhookReceiverHandle,
+    sandbox_config: SandboxConfig,
+) -> None:
+    # 1. Toss: trigger with stale timestamp -> replay verbatim (resign=False) vs re-signed (default)
+    await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "toss",
+            "amount": 15000,
+            "order_id": "ord_replay_toss",
+            "status": "DONE",
+        },
+    )
+    trig = await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "toss",
+            "event": "payment.paid",
+            "id": "ord_replay_toss",
+            "url": webhook_receiver.url,
+            "stale_timestamp_sec": 600,
+        },
+    )
+    assert trig.status_code == 200
+    orig_delivery = trig.json()["deliveries"][0]
+    orig_id = orig_delivery["id"]
+    orig_ts = orig_delivery["request_headers"]["tosspayments-webhook-transmission-time"]
+    assert orig_delivery["attempt"] == 1
+
+    # Replay verbatim (resign=False): preserves stale timestamp and fails verification
+    webhook_receiver.clear()
+    r_verbatim = await client.post(
+        f"/_sandbox/webhooks/deliveries/{orig_id}/replay",
+        json={"resign": False},
+    )
+    assert r_verbatim.status_code == 200
+    vb = r_verbatim.json()
+    assert vb["ok"] is True
+    assert vb["replayed_from"] == orig_id
+    assert vb["resigned"] is False
+    assert vb["delivery"]["id"] != orig_id
+    assert vb["delivery"]["attempt"] == 2
+    assert vb["delivery"]["signature_verification"]["valid"] is False
+    assert len(webhook_receiver.received) == 1
+    assert (
+        webhook_receiver.received[0].headers["tosspayments-webhook-transmission-time"] == orig_ts
+    )
+
+    # Replay with default resign=True (empty body): fresh timestamp & valid HMAC-SHA256
+    webhook_receiver.clear()
+    r_resign = await client.post(f"/_sandbox/webhooks/deliveries/{orig_id}/replay")
+    assert r_resign.status_code == 200
+    rs = r_resign.json()
+    assert rs["ok"] is True
+    assert rs["resigned"] is True
+    assert rs["delivery"]["attempt"] == 3
+    assert rs["delivery"]["success"] is True
+    assert rs["delivery"]["signature_verification"]["valid"] is True
+    assert len(webhook_receiver.received) == 1
+    replayed_msg = webhook_receiver.received[0]
+    assert replayed_msg.headers["tosspayments-webhook-transmission-retried-count"] == "2"
+    assert verify_toss_webhook(
+        raw_body=replayed_msg.raw_body,
+        headers=replayed_msg.headers,
+        secret=sandbox_config.webhook_secret,
+    ).valid
+
+    # Concurrent replays for the same event must receive distinct attempt numbers
+    webhook_receiver.clear()
+    c1, c2 = await asyncio.gather(
+        client.post(f"/_sandbox/webhooks/deliveries/{orig_id}/replay"),
+        client.post(f"/_sandbox/webhooks/deliveries/{orig_id}/replay"),
+    )
+    assert c1.status_code == 200 and c2.status_code == 200
+    assert sorted([c1.json()["delivery"]["attempt"], c2.json()["delivery"]["attempt"]]) == [4, 5]
+
+    # 2. PortOne: failed delivery (unreachable URL) -> replay with url override succeeds
+    await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "portone",
+            "amount": 22000,
+            "order_id": "po_replay_1",
+            "status": "PAID",
+        },
+    )
+    po_fail = await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "portone",
+            "event": "payment.paid",
+            "id": "po_replay_1",
+            "url": "http://localhost:19999/unreachable",
+        },
+    )
+    assert po_fail.status_code == 200
+    po_orig = po_fail.json()["deliveries"][0]
+    assert po_orig["success"] is False
+
+    webhook_receiver.clear()
+    po_replay = await client.post(
+        f"/_sandbox/webhooks/deliveries/{po_orig['id']}/replay",
+        json={"url": webhook_receiver.url, "resign": True},
+    )
+    assert po_replay.status_code == 200
+    po_rep_data = po_replay.json()["delivery"]
+    assert po_rep_data["success"] is True
+    assert po_rep_data["attempt"] == 2
+    assert po_rep_data["event_id"] == po_orig["event_id"]
+    assert len(webhook_receiver.received) == 1
+    assert verify_portone_webhook(
+        raw_body=webhook_receiver.received[0].raw_body,
+        headers=webhook_receiver.received[0].headers,
+        secret=sandbox_config.webhook_secret,
+    ).valid
+
+    # 3. NicePay: corrupted SHA-256 signature -> replay with resign=True restores valid signature
+    await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "nicepay",
+            "amount": 18000,
+            "order_id": "np_replay_1",
+            "status": "paid",
+        },
+    )
+    webhook_receiver.clear()
+    np_bad = await client.post(
+        "/_sandbox/webhooks/trigger",
+        json={
+            "provider": "nicepay",
+            "event": "payment.paid",
+            "id": "np_replay_1",
+            "url": webhook_receiver.url,
+            "corrupt_signature": True,
+        },
+    )
+    assert np_bad.status_code == 200
+    np_orig_id = np_bad.json()["deliveries"][0]["id"]
+    assert not verify_nicepay_webhook(
+        raw_body=webhook_receiver.received[0].raw_body,
+        secret_key=sandbox_config.nicepay_secret_key,
+    ).valid
+
+    webhook_receiver.clear()
+    np_replay = await client.post(
+        f"/_sandbox/webhooks/deliveries/{np_orig_id}/replay",
+        json={"resign": True},
+    )
+    assert np_replay.status_code == 200
+    assert np_replay.json()["delivery"]["signature_verification"]["valid"] is True
+    assert verify_nicepay_webhook(
+        raw_body=webhook_receiver.received[0].raw_body,
+        secret_key=sandbox_config.nicepay_secret_key,
+    ).valid

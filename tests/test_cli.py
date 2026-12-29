@@ -116,7 +116,29 @@ def test_cli_full_workflow_against_live_server(
         app, ["inspect", "--deliveries", "--server", live_sandbox_url, "--json"]
     )
     assert r_del.exit_code == 0
-    assert len(json.loads(r_del.stdout)) == 2
+    deliveries = json.loads(r_del.stdout)
+    assert len(deliveries) == 2
+
+    # 5b. Replay a single webhook delivery via CLI
+    first_delivery_id = deliveries[0]["id"]
+    r_replay = runner.invoke(
+        app,
+        ["replay", "--id", first_delivery_id, "--server", live_sandbox_url, "--json"],
+    )
+    assert r_replay.exit_code == 0, r_replay.stdout
+    replayed = json.loads(r_replay.stdout)
+    assert replayed["ok"] is True
+    assert replayed["replayed_from"] == first_delivery_id
+    assert replayed["resigned"] is True
+    assert replayed["delivery"]["attempt"] == 3
+    assert replayed["delivery"]["success"] is True
+    assert len(webhook_receiver.received) == 3
+
+    r_replay_missing = runner.invoke(
+        app,
+        ["replay", "--id", "whd_nonexistent", "--server", live_sandbox_url, "--json"],
+    )
+    assert r_replay_missing.exit_code == EXIT_USAGE_ERROR
 
     # 6. Reset sandbox
     r_reset = runner.invoke(app, ["reset", "--server", live_sandbox_url, "--json"])
