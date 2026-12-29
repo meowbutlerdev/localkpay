@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import socket
 from typing import Any
 
 import httpx
@@ -28,6 +30,7 @@ from localkpay.core.scenarios import (
     list_builtin_presets,
     load_scenario_file,
 )
+from localkpay.webhooks.dispatcher import WebhookDispatcher
 from localkpay.webhooks.signer import (
     verify_nicepay_webhook,
     verify_portone_webhook,
@@ -88,6 +91,29 @@ def _fail(err: SelfRecoveryError, *, as_json: bool) -> None:
     raise typer.Exit(code=err.exit_code)
 
 
+class _LocalkpayUvicornServer(uvicorn.Server):
+    """Uvicorn server that signals an asyncio.Event once listening sockets are bound."""
+
+    def __init__(self, config: uvicorn.Config, ready_event: asyncio.Event) -> None:
+        super().__init__(config)
+        self._ready_event = ready_event
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets=sockets)
+        if self.started:
+            self._ready_event.set()
+
+
+def _compute_scenario_timeout(scenario: ScenarioDefinition) -> float:
+    total_deliveries = sum(
+        wh.repeat * (2 if wh.out_of_order else 1) for wh in scenario.webhooks
+    )
+    return max(
+        15.0,
+        total_deliveries * WebhookDispatcher.MANUAL_WEBHOOK_TIMEOUT_SEC + 15.0,
+    )
+
+
 def _request_sandbox(
     method: str,
     path: str,
@@ -96,11 +122,12 @@ def _request_sandbox(
     as_json: bool,
     json_body: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
+    timeout: float = 15.0,
 ) -> Any:
     base = _server_url(server)
     url = f"{base}{path}"
     try:
-        with httpx.Client(timeout=15.0) as client:
+        with httpx.Client(timeout=timeout) as client:
             resp = client.request(method, url, json=json_body, params=params)
     except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
         _fail(
@@ -247,8 +274,13 @@ def serve(
         webhook_secret=webhook_secret,
         cors_origins=parsed_cors,
     )
+    ready_event = asyncio.Event()
     try:
-        sandbox_app = create_app(cfg, initial_scenario=initial_scenario)
+        sandbox_app = create_app(
+            cfg,
+            initial_scenario=initial_scenario,
+            server_ready_event=ready_event,
+        )
     except DomainError as exc:
         _fail(
             SelfRecoveryError(
@@ -278,7 +310,8 @@ def serve(
         f"  Storage   : {cfg.normalized_db_path} | Auto-Webhook: {auto_wh}"
         f"{scenario_line}"
     )
-    uvicorn.run(sandbox_app, host=host, port=port, log_level="info")
+    uv_config = uvicorn.Config(sandbox_app, host=host, port=port, log_level="info")
+    _LocalkpayUvicornServer(uv_config, ready_event).run()
 
 
 @app.command()
@@ -570,10 +603,25 @@ def scenario_apply(
         "--reset/--no-reset",
         help="Override scenario's reset flag before applying.",
     ),
+    timeout: float | None = typer.Option(
+        None,
+        "--timeout",
+        help="HTTP request timeout in seconds (defaults to auto-scaled webhook budget).",
+    ),
     server: str | None = typer.Option(None, "--server", help="Sandbox server URL."),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
 ) -> None:
     """Apply a YAML/JSON scenario file or built-in preset to a running sandbox server."""
+    if timeout is not None and timeout <= 0:
+        _fail(
+            SelfRecoveryError(
+                cause=f"--timeout은 0보다 큰 값이어야 합니다 (입력값: {timeout}).",
+                expected="0보다 큰 초 단위 실수(예: 30, 60)",
+                recovery="localkpay scenario apply --preset net-cancel-504 --timeout 30 --json",
+                exit_code=EXIT_USAGE_ERROR,
+            ),
+            as_json=as_json,
+        )
     if bool(file) == bool(preset):
         _fail(
             SelfRecoveryError(
@@ -619,12 +667,14 @@ def scenario_apply(
     if reset_override is not None:
         scenario.reset = reset_override
 
+    effective_timeout = timeout if timeout is not None else _compute_scenario_timeout(scenario)
     data = _request_sandbox(
         "POST",
         "/_sandbox/scenarios/apply",
         server=server,
         as_json=as_json,
         json_body=scenario.model_dump(mode="json", exclude_unset=True),
+        timeout=effective_timeout,
     )
     if as_json:
         _emit_json(data)

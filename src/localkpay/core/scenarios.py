@@ -21,6 +21,8 @@ from localkpay.core.repository import insert_payment
 from localkpay.providers.nicepay.service import build_nicepay_vbank_info
 from localkpay.webhooks.dispatcher import WebhookDispatcher
 
+MAX_STALE_TIMESTAMP_SEC: int = 315_360_000  # 10 years; prevents datetime/timedelta OverflowError
+
 
 class SeedRequest(BaseModel):
     """Request payload for POST /_sandbox/seed and declarative scenario seeds."""
@@ -55,7 +57,7 @@ class ScenarioWebhookTrigger(BaseModel):
     repeat: int = Field(default=1, ge=1, le=20)
     out_of_order: bool = Field(default=False)
     corrupt_signature: bool = Field(default=False)
-    stale_timestamp_sec: int = Field(default=0, ge=0)
+    stale_timestamp_sec: int = Field(default=0, ge=0, le=MAX_STALE_TIMESTAMP_SEC)
     rotate_secret: bool = Field(default=False)
 
 
@@ -464,6 +466,10 @@ async def apply_scenario(
         scenario=scenario,
         validate_webhooks=dispatch_webhooks,
     )
+    # Capture webhook config snapshot synchronously before any await so concurrent
+    # config updates cannot redirect or invalidate in-flight scenario deliveries.
+    snapshot_webhook_url = config.webhook_url
+    snapshot_auto_webhook = config.auto_webhook
 
     deliveries: list[dict[str, Any]] = []
     if dispatch_webhooks:
@@ -472,7 +478,7 @@ async def apply_scenario(
                 provider=wh.provider,
                 event=wh.event,
                 payment_ref=wh.id,
-                target_url=wh.url,
+                target_url=wh.url or snapshot_webhook_url,
                 repeat=wh.repeat,
                 out_of_order=wh.out_of_order,
                 corrupt_signature=wh.corrupt_signature,
@@ -487,8 +493,8 @@ async def apply_scenario(
         "description": scenario.description,
         "reset": scenario.reset,
         "webhook_config": {
-            "webhook_url": config.webhook_url,
-            "auto_webhook": config.auto_webhook,
+            "webhook_url": snapshot_webhook_url,
+            "auto_webhook": snapshot_auto_webhook,
         },
         "seeds": seeded_items,
         "faults": added_faults,

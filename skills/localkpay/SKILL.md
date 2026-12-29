@@ -37,7 +37,7 @@ Focus on the 80% most-used entry points:
 | `localkpay fault add` | Injects deterministic network/PG faults | `--path "/v1/payments/confirm"`, `--mode <delay\|http_error\|timeout\|commit_then_fail>`, `--status 504`, `--times 1`, `--json` |
 | `localkpay trigger` | Dispatches signed or chaos webhooks | `--provider <toss\|portone\|nicepay>`, `--event`, `--id`, `--repeat`, `--out-of-order`, `--corrupt-signature`, `--stale-timestamp`, `--json` |
 | `localkpay replay` | Replays a single recorded webhook delivery | `--id <whd_...>`, `--url <URL>`, `--resign/--no-resign`, `--json` |
-| `localkpay scenario` | Lists or applies YAML/JSON scenario presets | `scenario list --json`, `scenario apply --file <path> \| --preset <name> [--reset] --json` |
+| `localkpay scenario` | Lists or applies YAML/JSON scenario presets | `scenario list --json`, `scenario apply --file <path> \| --preset <name> [--reset \| --no-reset] [--timeout <sec>] --json` (built-in presets default to `reset: true`, wiping existing state; pass `--no-reset` to preserve it) |
 | `localkpay inspect` | Queries payments or webhook delivery logs | `--provider <name>`, `--deliveries`, `--json` |
 | `localkpay verify-webhook` | Verifies raw-byte HMAC/SHA-256 webhook signatures | `--provider`, `--secret <SECRET>`, `--headers '<JSON>'`, `--body '<RAW>'`, `--json` |
 

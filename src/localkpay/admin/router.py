@@ -13,6 +13,7 @@ from localkpay.chaos.models import FaultRule, FaultRuleCreate
 from localkpay.core.db import Database, loads_json
 from localkpay.core.repository import fetch_cancels_for_payment
 from localkpay.core.scenarios import (
+    MAX_STALE_TIMESTAMP_SEC,
     ScenarioDefinition,
     SeedRequest,
     apply_scenario,
@@ -39,7 +40,7 @@ class WebhookTriggerRequest(BaseModel):
     repeat: int = Field(default=1, ge=1, le=20)
     out_of_order: bool = Field(default=False)
     corrupt_signature: bool = Field(default=False)
-    stale_timestamp_sec: int = Field(default=0, ge=0)
+    stale_timestamp_sec: int = Field(default=0, ge=0, le=MAX_STALE_TIMESTAMP_SEC)
     rotate_secret: bool = Field(default=False)
 
 

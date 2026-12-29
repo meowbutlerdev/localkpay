@@ -411,6 +411,8 @@ async def test_create_app_lifespan_dispatches_initial_scenario_webhooks(
     webhook_receiver: WebhookReceiverHandle,
     sandbox_config: SandboxConfig,
 ) -> None:
+    import asyncio
+
     from localkpay.core.scenarios import ScenarioDefinition, ScenarioWebhookTrigger, SeedRequest
 
     scenario = ScenarioDefinition(
@@ -434,11 +436,220 @@ async def test_create_app_lifespan_dispatches_initial_scenario_webhooks(
             )
         ],
     )
-    app = create_app(sandbox_config, initial_scenario=scenario)
+    ready_event = asyncio.Event()
+    app = create_app(sandbox_config, initial_scenario=scenario, server_ready_event=ready_event)
     async with app.router.lifespan_context(app):
+        # Lifespan yields immediately without blocking on webhook delivery before server is ready.
+        task = app.state.startup_webhook_task
+        assert task is not None
+        assert not task.done()
+        assert len(webhook_receiver.received) == 0
+
+        # Once socket bind completes and ready_event is set, webhook is dispatched.
+        ready_event.set()
+        await asyncio.wait_for(task, timeout=5.0)
         assert len(webhook_receiver.received) == 1
         assert verify_toss_webhook(
             raw_body=webhook_receiver.received[0].raw_body,
             headers=webhook_receiver.received[0].headers,
             secret=sandbox_config.webhook_secret,
         ).valid
+
+
+async def test_scenario_rejects_overflow_stale_timestamp_before_commit(
+    client: httpx.AsyncClient,
+) -> None:
+    baseline = await client.post(
+        "/_sandbox/seed",
+        json={
+            "provider": "toss",
+            "amount": 10000,
+            "order_id": "ord_keep_overflow",
+            "status": "READY",
+        },
+    )
+    assert baseline.status_code == 200
+
+    res = await client.post(
+        "/_sandbox/scenarios/apply",
+        json={
+            "name": "overflow-stale-ts",
+            "reset": True,
+            "seeds": [{"provider": "toss", "amount": 12000, "order_id": "ord_new_overflow"}],
+            "webhooks": [
+                {
+                    "provider": "toss",
+                    "event": "payment.paid",
+                    "id": "ord_new_overflow",
+                    "url": "http://example.local/wh",
+                    "stale_timestamp_sec": 10**12,
+                }
+            ],
+        },
+    )
+    assert res.status_code == 422
+
+    # Baseline payment remains intact; reset/seed was never committed.
+    state = (await client.get("/_sandbox/state")).json()
+    assert [p["order_id"] for p in state["payments"]] == ["ord_keep_overflow"]
+
+
+async def test_scenario_fault_rules_preserve_deterministic_order(
+    client: httpx.AsyncClient,
+) -> None:
+    import base64
+
+    auth_header = "Basic " + base64.b64encode(b"test_sk_localkpay:").decode("ascii")
+
+    scenario_payload = {
+        "name": "ordered-faults",
+        "reset": True,
+        "seeds": [
+            {
+                "provider": "toss",
+                "amount": 10000,
+                "order_id": "ord_fault_order_1",
+                "payment_key": "tgen_fault_order_1",
+                "status": "READY",
+            }
+        ],
+        "faults": [
+            {
+                "path": "/v1/payments/confirm",
+                "mode": "http_error",
+                "status_code": 502,
+                "times": 1,
+            },
+            {
+                "path": "/v1/payments/confirm",
+                "mode": "commit_then_fail",
+                "status_code": 504,
+                "times": 1,
+            },
+        ],
+    }
+
+    # Repeat multiple times to ensure random UUID tie-breaking never flips order.
+    for _ in range(5):
+        res = await client.post("/_sandbox/scenarios/apply", json=scenario_payload)
+        assert res.status_code == 200
+        state = (await client.get("/_sandbox/state")).json()
+        assert [f["mode"] for f in state["faults"]] == ["http_error", "commit_then_fail"]
+
+        # 1st call hits http_error (502, times=1 exhausted)
+        r1 = await client.post(
+            "/v1/payments/confirm",
+            headers={"Authorization": auth_header},
+            json={
+                "paymentKey": "tgen_fault_order_1",
+                "orderId": "ord_fault_order_1",
+                "amount": 10000,
+            },
+        )
+        assert r1.status_code == 502
+        assert r1.headers.get("X-Localkpay-Fault") == "http_error"
+
+        # 2nd call hits commit_then_fail (504, times=1 exhausted)
+        r2 = await client.post(
+            "/v1/payments/confirm",
+            headers={"Authorization": auth_header},
+            json={
+                "paymentKey": "tgen_fault_order_1",
+                "orderId": "ord_fault_order_1",
+                "amount": 10000,
+            },
+        )
+        assert r2.status_code == 504
+        assert r2.headers.get("X-Localkpay-Fault") == "commit_then_fail"
+
+
+async def test_scenario_apply_snapshots_webhook_url_against_concurrent_mutation(
+    sandbox_config: SandboxConfig,
+) -> None:
+    from localkpay.chaos.engine import ChaosEngine
+    from localkpay.core.db import Database
+    from localkpay.core.scenarios import (
+        ScenarioDefinition,
+        ScenarioWebhookConfig,
+        ScenarioWebhookTrigger,
+        SeedRequest,
+        apply_scenario,
+    )
+    from localkpay.webhooks.dispatcher import WebhookDispatcher
+
+    db = Database(":memory:")
+    chaos = ChaosEngine(db)
+    dispatcher = WebhookDispatcher(db, sandbox_config)
+    seen_urls: list[str | None] = []
+
+    async def fake_trigger(**kwargs: object) -> list[dict[str, object]]:
+        target_url = kwargs.get("target_url")
+        seen_urls.append(str(target_url) if target_url is not None else None)
+        # Simulate another concurrent request clearing config.webhook_url mid-dispatch
+        sandbox_config.webhook_url = None
+        return [{"id": f"whd_{len(seen_urls)}", "target_url": target_url}]
+
+    dispatcher.trigger = fake_trigger  # type: ignore[method-assign]
+
+    scenario = ScenarioDefinition(
+        name="snapshot-url-test",
+        reset=True,
+        webhook_config=ScenarioWebhookConfig(webhook_url="http://receiver-a.local/wh"),
+        seeds=[
+            SeedRequest(provider="toss", amount=10000, order_id="ord_snap_1", status="DONE"),
+            SeedRequest(provider="toss", amount=10000, order_id="ord_snap_2", status="DONE"),
+        ],
+        webhooks=[
+            ScenarioWebhookTrigger(provider="toss", event="payment.paid", id="ord_snap_1"),
+            ScenarioWebhookTrigger(provider="toss", event="payment.paid", id="ord_snap_2"),
+        ],
+    )
+    try:
+        result = await apply_scenario(
+            db=db,
+            chaos=chaos,
+            config=sandbox_config,
+            dispatcher=dispatcher,
+            scenario=scenario,
+        )
+        assert seen_urls == ["http://receiver-a.local/wh", "http://receiver-a.local/wh"]
+        assert result["webhook_config"]["webhook_url"] == "http://receiver-a.local/wh"
+    finally:
+        db.close()
+
+
+def test_cli_scenario_timeout_budget_and_validation() -> None:
+    from localkpay.cli.main import _compute_scenario_timeout
+    from localkpay.core.scenarios import ScenarioDefinition, ScenarioWebhookTrigger
+
+    empty_sc = ScenarioDefinition(name="empty")
+    assert _compute_scenario_timeout(empty_sc) == 15.0
+
+    repeat_sc = ScenarioDefinition(
+        name="repeat-3",
+        webhooks=[
+            ScenarioWebhookTrigger(
+                provider="toss", event="deposit.done", id="ord_1", repeat=3
+            )
+        ],
+    )
+    assert _compute_scenario_timeout(repeat_sc) == 45.0
+
+    ooo_sc = ScenarioDefinition(
+        name="ooo-2",
+        webhooks=[
+            ScenarioWebhookTrigger(
+                provider="portone",
+                event="payment.paid",
+                id="po_1",
+                repeat=2,
+                out_of_order=True,
+            )
+        ],
+    )
+    assert _compute_scenario_timeout(ooo_sc) == 55.0
+
+    r_bad_timeout = runner.invoke(
+        cli_app, ["scenario", "apply", "--preset", "net-cancel-504", "--timeout", "0", "--json"]
+    )
+    assert r_bad_timeout.exit_code == EXIT_USAGE_ERROR

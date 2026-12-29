@@ -69,7 +69,7 @@ class ChaosEngine:
 
     def list_rules(self) -> list[FaultRule]:
         rows = self._db.fetchall(
-            "SELECT * FROM fault_rules ORDER BY created_at ASC, id ASC"
+            "SELECT * FROM fault_rules ORDER BY rowid ASC"
         )
         return [self._row_to_rule(r) for r in rows]
 
@@ -85,7 +85,7 @@ class ChaosEngine:
 
         with self._db.transaction() as conn:
             rows = conn.execute(
-                "SELECT * FROM fault_rules ORDER BY created_at ASC, id ASC"
+                "SELECT * FROM fault_rules ORDER BY rowid ASC"
             ).fetchall()
             for row in rows:
                 rule = self._row_to_rule(dict(row))
