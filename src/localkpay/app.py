@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -16,7 +18,7 @@ from localkpay.admin.dashboard import render_dashboard_html
 from localkpay.admin.router import router as admin_router
 from localkpay.chaos.engine import ChaosEngine, build_fault_error_body
 from localkpay.config import SandboxConfig
-from localkpay.core.db import Database
+from localkpay.core.db import Database, dumps_json, now_utc_iso
 from localkpay.core.errors import DomainError
 from localkpay.core.idempotency import (
     IdempotencyStore,
@@ -204,14 +206,20 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
         ):
             return await call_next(request)
 
+        started = time.perf_counter()
         provider, norm_endpoint = infer_provider_and_endpoint(path)
+        full_path = f"{path}?{request.url.query}" if request.url.query else path
+        req_headers = {str(k): str(v) for k, v in request.headers.items()}
+        raw_body = await request.body()
         idempotency_key = request.headers.get("Idempotency-Key")
         is_idempotent_post = request.method.upper() == "POST" and bool(idempotency_key)
+        idempotency_outcome: str | None = None
+        fault_mode: str | None = None
 
         async def _execute_request() -> Response:
+            nonlocal idempotency_outcome, fault_mode
             request_hash: str | None = None
             if is_idempotent_post and idempotency_key:
-                raw_body = await request.body()
                 request_hash = hash_request_body(raw_body)
                 lookup = idempotency.check(
                     provider=provider,
@@ -219,6 +227,7 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
                     idempotency_key=idempotency_key,
                     request_hash=request_hash,
                 )
+                idempotency_outcome = lookup.outcome
                 if lookup.outcome == "conflict":
                     return JSONResponse(
                         status_code=409,
@@ -236,6 +245,7 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
 
             rule = chaos.match_and_consume(path, request.method)
             if rule is not None:
+                fault_mode = rule.mode
                 if rule.mode == "delay":
                     if rule.delay_ms > 0:
                         await asyncio.sleep(rule.delay_ms / 1000.0)
@@ -283,6 +293,7 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
                     status_code=response.status_code,
                     response_body=resp_body_bytes.decode("utf-8", errors="replace"),
                     response_headers={},
+                    request_headers=req_headers,
                 )
 
             if rule is not None and rule.mode == "commit_then_fail":
@@ -303,8 +314,48 @@ def create_app(config: SandboxConfig | None = None) -> FastAPI:
 
         if is_idempotent_post and idempotency_key:
             async with _acquire_idempotency_lock((provider, norm_endpoint, idempotency_key)):
-                return await _execute_request()
-        return await _execute_request()
+                final_response = await _execute_request()
+        else:
+            final_response = await _execute_request()
+
+        duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        raw_resp_body = final_response.body
+        resp_bytes = (
+            raw_resp_body if isinstance(raw_resp_body, bytes) else bytes(raw_resp_body)
+        )
+        req_body_text = raw_body.decode("utf-8", errors="replace")[:16384]
+        resp_body_text = resp_bytes.decode("utf-8", errors="replace")[:16384]
+        resp_headers = {str(k): str(v) for k, v in final_response.headers.items()}
+        with db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO request_logs (
+                    id, provider, method, path, endpoint,
+                    idempotency_key, idempotency_outcome, fault_mode,
+                    request_headers_json, request_body,
+                    status_code, response_headers_json, response_body,
+                    duration_ms, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"req_{uuid.uuid4().hex[:14]}",
+                    provider,
+                    request.method.upper(),
+                    full_path,
+                    norm_endpoint,
+                    idempotency_key,
+                    idempotency_outcome,
+                    fault_mode,
+                    dumps_json(req_headers),
+                    req_body_text,
+                    final_response.status_code,
+                    dumps_json(resp_headers),
+                    resp_body_text,
+                    duration_ms,
+                    now_utc_iso(),
+                ),
+            )
+        return final_response
 
     # Register CORSMiddleware after sandbox_middleware so Starlette's LIFO stack
     # runs CORS outermost (handling OPTIONS preflight and adding CORS headers to

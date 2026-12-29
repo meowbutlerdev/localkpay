@@ -187,6 +187,8 @@ localkpay replay --id whd_xxx --no-resign --url http://localhost:3000/webhooks -
 localkpay inspect --json
 localkpay inspect --provider naverpay --json
 localkpay inspect --deliveries --json
+localkpay inspect --requests --json
+localkpay inspect --idempotency --json
 localkpay reset --json
 
 # 5. 로컬 웹훅 서명 검증 (toss | portone | nicepay)

@@ -96,8 +96,11 @@ CREATE TABLE IF NOT EXISTS idempotency_records (
     idempotency_key TEXT NOT NULL,
     request_hash TEXT NOT NULL,
     status_code INTEGER NOT NULL,
+    request_headers_json TEXT NOT NULL DEFAULT '{}',
     response_body TEXT NOT NULL,
     response_headers_json TEXT NOT NULL DEFAULT '{}',
+    replay_count INTEGER NOT NULL DEFAULT 0,
+    conflict_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     PRIMARY KEY(provider, endpoint, idempotency_key)
 );
@@ -133,6 +136,29 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     error TEXT,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS request_logs (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    idempotency_key TEXT,
+    idempotency_outcome TEXT,
+    fault_mode TEXT,
+    request_headers_json TEXT NOT NULL DEFAULT '{}',
+    request_body TEXT NOT NULL DEFAULT '',
+    status_code INTEGER NOT NULL,
+    response_headers_json TEXT NOT NULL DEFAULT '{}',
+    response_body TEXT NOT NULL DEFAULT '',
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON request_logs(provider);
+CREATE INDEX IF NOT EXISTS idx_request_logs_idem
+    ON request_logs(idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
 """
 
 
@@ -159,6 +185,25 @@ class Database:
             if self.db_path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode = WAL;")
             self._conn.executescript(SCHEMA_SQL)
+            idem_cols = {
+                str(r["name"])
+                for r in self._conn.execute("PRAGMA table_info(idempotency_records)").fetchall()
+            }
+            if "request_headers_json" not in idem_cols:
+                self._conn.execute(
+                    "ALTER TABLE idempotency_records "
+                    "ADD COLUMN request_headers_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "replay_count" not in idem_cols:
+                self._conn.execute(
+                    "ALTER TABLE idempotency_records "
+                    "ADD COLUMN replay_count INTEGER NOT NULL DEFAULT 0"
+                )
+            if "conflict_count" not in idem_cols:
+                self._conn.execute(
+                    "ALTER TABLE idempotency_records "
+                    "ADD COLUMN conflict_count INTEGER NOT NULL DEFAULT 0"
+                )
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -195,6 +240,7 @@ class Database:
             conn.execute("DELETE FROM idempotency_records;")
             conn.execute("DELETE FROM fault_rules;")
             conn.execute("DELETE FROM webhook_deliveries;")
+            conn.execute("DELETE FROM request_logs;")
 
     def close(self) -> None:
         with self._lock:

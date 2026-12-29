@@ -481,14 +481,105 @@ def fault_clear(
 def inspect(
     provider: str | None = typer.Option(None, "--provider", help="Filter by provider."),
     deliveries: bool = typer.Option(False, "--deliveries", help="Show webhook delivery history."),
+    requests_log: bool = typer.Option(
+        False, "--requests", help="Show recorded PG API request logs and headers."
+    ),
+    idempotency_log: bool = typer.Option(
+        False, "--idempotency", help="Show recorded Idempotency-Key history."
+    ),
+    idempotency_key: str | None = typer.Option(
+        None, "--idempotency-key", help="Filter request/idempotency logs by exact Idempotency-Key."
+    ),
+    limit: int = typer.Option(200, "--limit", help="Maximum rows for --requests / --idempotency."),
     server: str | None = typer.Option(None, "--server", help="Sandbox server URL."),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
 ) -> None:
-    """Inspect current sandbox payments, faults, or webhook deliveries."""
-    params = {"provider": provider} if provider else None
+    """Inspect current sandbox payments, faults, webhook deliveries, requests, or idempotency."""
+    selected_views = sum(bool(v) for v in (deliveries, requests_log, idempotency_log))
+    if selected_views > 1:
+        _fail(
+            SelfRecoveryError(
+                cause=(
+                    "--deliveries, --requests, --idempotency 옵션은 "
+                    "동시에 하나만 사용할 수 있습니다."
+                ),
+                expected="단일 조회 뷰 옵션 (--deliveries | --requests | --idempotency)",
+                recovery="localkpay inspect --requests --json",
+                exit_code=EXIT_USAGE_ERROR,
+            ),
+            as_json=as_json,
+        )
+
+    params: dict[str, Any] = {}
+    if provider:
+        params["provider"] = provider
+
+    if requests_log:
+        if idempotency_key:
+            params["idempotency_key"] = idempotency_key
+        params["limit"] = limit
+        data = _request_sandbox(
+            "GET", "/_sandbox/requests", server=server, as_json=as_json, params=params
+        )
+        if as_json:
+            _emit_json(data)
+            return
+        table = Table(title="API Request Logs")
+        table.add_column("PG")
+        table.add_column("Method / Path")
+        table.add_column("Status")
+        table.add_column("Idempotency-Key")
+        table.add_column("Fault")
+        table.add_column("Duration")
+        for r in data:
+            idem_cell = str(r.get("idempotency_key") or "-")
+            if r.get("idempotency_outcome"):
+                idem_cell = f"{idem_cell} ({r['idempotency_outcome']})"
+            table.add_row(
+                str(r["provider"]),
+                f"{r['method']} {r['path']}",
+                str(r["status_code"]),
+                idem_cell,
+                str(r.get("fault_mode") or "-"),
+                f"{r.get('duration_ms', 0)}ms",
+            )
+        console.print(table)
+        return
+
+    if idempotency_log:
+        if idempotency_key:
+            params["idempotency_key"] = idempotency_key
+        params["limit"] = limit
+        data = _request_sandbox(
+            "GET", "/_sandbox/idempotency", server=server, as_json=as_json, params=params
+        )
+        if as_json:
+            _emit_json(data)
+            return
+        table = Table(title="Idempotency-Key History")
+        table.add_column("PG")
+        table.add_column("Idempotency-Key")
+        table.add_column("Endpoint")
+        table.add_column("Status")
+        table.add_column("Replay / Conflict")
+        for item in data:
+            table.add_row(
+                str(item["provider"]),
+                str(item["idempotency_key"]),
+                str(item["endpoint"]),
+                str(item["status_code"]),
+                f"{item.get('replay_count', 0)} / {item.get('conflict_count', 0)}",
+            )
+        console.print(table)
+        return
+
     if deliveries:
         data = _request_sandbox(
-            "GET", "/_sandbox/webhooks/deliveries", server=server, as_json=as_json, params=params
+            "GET",
+            "/_sandbox/webhooks/deliveries",
+            server=server,
+            as_json=as_json,
+            params=params or None,
         )
         if as_json:
             _emit_json(data)
@@ -511,7 +602,7 @@ def inspect(
         return
 
     data = _request_sandbox(
-        "GET", "/_sandbox/state", server=server, as_json=as_json, params=params
+        "GET", "/_sandbox/state", server=server, as_json=as_json, params=params or None
     )
     if as_json:
         _emit_json(data)
