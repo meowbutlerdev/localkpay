@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -171,6 +171,7 @@ class Database:
             parent = Path(db_path).parent
             parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._reset_hooks: list[Callable[[], None]] = []
         self._conn = sqlite3.connect(
             db_path,
             check_same_thread=False,
@@ -231,8 +232,13 @@ class Database:
         with self._lock:
             self._conn.execute(sql, params)
 
+    def register_reset_hook(self, hook: Callable[[], None]) -> None:
+        """Register an in-memory state cleanup callback invoked on sandbox reset."""
+        with self._lock:
+            self._reset_hooks.append(hook)
+
     def reset(self, conn: sqlite3.Connection | None = None) -> None:
-        """Delete all sandbox state across every table."""
+        """Delete all sandbox state across every table and notify reset hooks."""
         def _clear(c: sqlite3.Connection) -> None:
             c.execute("DELETE FROM cancels;")
             c.execute("DELETE FROM payments;")
@@ -244,9 +250,13 @@ class Database:
 
         if conn is not None:
             _clear(conn)
-            return
-        with self.transaction() as tx_conn:
-            _clear(tx_conn)
+        else:
+            with self.transaction() as tx_conn:
+                _clear(tx_conn)
+        with self._lock:
+            hooks = list(self._reset_hooks)
+        for hook in hooks:
+            hook()
 
     def close(self) -> None:
         with self._lock:

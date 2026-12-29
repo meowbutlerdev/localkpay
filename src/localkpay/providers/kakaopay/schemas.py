@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import html
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field
+
+from localkpay.providers._shared import append_query_params, render_mock_checkout_html
 
 
 class KakaoReadyRequest(BaseModel):
@@ -80,54 +80,21 @@ def amount_obj(total: int, tax_free: int, vat: int) -> dict[str, int]:
 
 def render_checkout_html(tid: str, item_name: str, total_amount: int) -> str:
     """Render lightweight local mock checkout HTML page for browser / E2E testing."""
-    safe_tid = html.escape(tid)
-    safe_item = html.escape(item_name)
-    return f"""<!DOCTYPE html>
-<html lang="ko">
-<head>
-  <meta charset="UTF-8" />
-  <title>localkpay - KakaoPay Mock Checkout</title>
-  <style>
-    body {{
-      font-family: -apple-system, sans-serif;
-      max-width: 420px; margin: 48px auto; padding: 24px;
-      border: 1px solid #e5e7eb; border-radius: 12px;
-    }}
-    h1 {{ font-size: 18px; margin-bottom: 12px; }}
-    .meta {{ color: #4b5563; font-size: 14px; margin-bottom: 20px; }}
-    .actions {{ display: flex; flex-direction: column; gap: 10px; }}
-    a.btn {{
-      display: block; text-align: center; padding: 12px;
-      border-radius: 8px; text-decoration: none; font-weight: 600;
-    }}
-    a.approve {{ background: #fee500; color: #191919; }}
-    a.cancel {{ background: #e5e7eb; color: #111827; }}
-    a.fail {{ background: #fee2e2; color: #991b1b; }}
-  </style>
-</head>
-<body>
-  <h1>카카오페이 로컬 Mock 결제창</h1>
-  <div class="meta">
-    <div><strong>TID:</strong> {safe_tid}</div>
-    <div><strong>상품명:</strong> {safe_item}</div>
-    <div><strong>결제금액:</strong> {total_amount:,}원</div>
-  </div>
-  <div class="actions">
-    <a class="btn approve" href="?action=approve">결제 승인</a>
-    <a class="btn cancel" href="?action=cancel">결제 취소</a>
-    <a class="btn fail" href="?action=fail">결제 실패</a>
-  </div>
-</body>
-</html>"""
+    return render_mock_checkout_html(
+        page_title="localkpay - KakaoPay Mock Checkout",
+        heading="카카오페이 로컬 Mock 결제창",
+        id_label="TID",
+        item_id=tid,
+        item_name=item_name,
+        amount=total_amount,
+        approve_bg="#fee500",
+        approve_fg="#191919",
+    )
 
 
 def append_query_param(url: str, key: str, value: str) -> str:
     """Append a URL-encoded query parameter safely, preserving existing query and fragment."""
-    parts = urlsplit(url)
-    query_items = parse_qsl(parts.query, keep_blank_values=True)
-    query_items.append((key, value))
-    new_query = urlencode(query_items)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, new_query, parts.fragment))
+    return append_query_params(url, {key: value})
 
 
 def build_action_details(

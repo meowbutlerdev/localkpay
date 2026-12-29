@@ -87,11 +87,10 @@ def build_portone_router(prefix: str = "") -> APIRouter:
         request: Request,
         svc: PortOneService = Depends(_get_service),
     ) -> dict[str, Any]:
-        result = svc.cancel_payment(payment_id, payload)
-        current = svc.get_payment(payment_id)
+        result, new_status = svc.cancel_payment_with_status(payment_id, payload)
         ev = (
             "payment.partial_canceled"
-            if current.get("status") == "PARTIAL_CANCELLED"
+            if new_status == "PARTIAL_CANCELLED"
             else "payment.canceled"
         )
         await request.app.state.webhook_dispatcher.dispatch_auto_if_enabled(

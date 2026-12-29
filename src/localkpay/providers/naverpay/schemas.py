@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-import html
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field
+
+from localkpay.providers._shared import (
+    append_query_params as append_query_params,
+)
+from localkpay.providers._shared import (
+    render_mock_checkout_html,
+)
 
 
 class NaverPayReserveRequest(BaseModel):
@@ -99,60 +104,22 @@ class NaverPayRecurrentExpireRequest(BaseModel):
     expireReason: str = Field(default="사용자 해지", min_length=1)
 
 
-def append_query_params(url: str, params: dict[str, str]) -> str:
-    """Safely append one or more URL-encoded query parameters, preserving fragment."""
-    parts = urlsplit(url)
-    query_items = parse_qsl(parts.query, keep_blank_values=True)
-    query_items.extend(params.items())
-    new_query = urlencode(query_items)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, new_query, parts.fragment))
-
-
 def render_naverpay_checkout_html(
     reserve_id: str,
     product_name: str,
     total_pay_amount: int,
 ) -> str:
     """Render lightweight local Mock checkout HTML page for NaverPay."""
-    safe_reserve_id = html.escape(reserve_id)
-    safe_product = html.escape(product_name)
-    return f"""<!DOCTYPE html>
-<html lang="ko">
-<head>
-  <meta charset="UTF-8" />
-  <title>localkpay - NaverPay Mock Checkout</title>
-  <style>
-    body {{
-      font-family: -apple-system, sans-serif;
-      max-width: 420px; margin: 48px auto; padding: 24px;
-      border: 1px solid #e5e7eb; border-radius: 12px;
-    }}
-    h1 {{ font-size: 18px; margin-bottom: 12px; }}
-    .meta {{ color: #4b5563; font-size: 14px; margin-bottom: 20px; }}
-    .actions {{ display: flex; flex-direction: column; gap: 10px; }}
-    a.btn {{
-      display: block; text-align: center; padding: 12px;
-      border-radius: 8px; text-decoration: none; font-weight: 600;
-    }}
-    a.approve {{ background: #03c75a; color: #ffffff; }}
-    a.cancel {{ background: #e5e7eb; color: #111827; }}
-    a.fail {{ background: #fee2e2; color: #991b1b; }}
-  </style>
-</head>
-<body>
-  <h1>네이버페이 로컬 Mock 결제창</h1>
-  <div class="meta">
-    <div><strong>Reserve ID:</strong> {safe_reserve_id}</div>
-    <div><strong>상품명:</strong> {safe_product}</div>
-    <div><strong>결제금액:</strong> {total_pay_amount:,}원</div>
-  </div>
-  <div class="actions">
-    <a class="btn approve" href="?action=approve">결제 승인</a>
-    <a class="btn cancel" href="?action=cancel">결제 취소</a>
-    <a class="btn fail" href="?action=fail">결제 실패</a>
-  </div>
-</body>
-</html>"""
+    return render_mock_checkout_html(
+        page_title="localkpay - NaverPay Mock Checkout",
+        heading="네이버페이 로컬 Mock 결제창",
+        id_label="Reserve ID",
+        item_id=reserve_id,
+        item_name=product_name,
+        amount=total_pay_amount,
+        approve_bg="#03c75a",
+        approve_fg="#ffffff",
+    )
 
 
 def build_naverpay_history_items(

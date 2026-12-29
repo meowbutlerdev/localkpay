@@ -14,6 +14,7 @@ from localkpay.core.repository import (
     insert_cancel,
     insert_payment,
 )
+from localkpay.providers._shared import append_query_params
 from localkpay.providers.naverpay.schemas import (
     NaverPayApplyRequest,
     NaverPayCancelRequest,
@@ -25,7 +26,6 @@ from localkpay.providers.naverpay.schemas import (
     NaverPayRecurrentRegistApprovalRequest,
     NaverPayRecurrentRegistReserveRequest,
     NaverPayReserveRequest,
-    append_query_params,
     build_naverpay_history_items,
 )
 
@@ -452,20 +452,19 @@ class NaverPayService:
     def _find_recurrent_by_reserve_id(
         self, reserve_id: str, conn: sqlite3.Connection | None = None
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        sql = (
+            "SELECT * FROM billing_keys "
+            "WHERE provider = 'naverpay' AND json_extract(metadata_json, '$.reserve_id') = ? "
+            "ORDER BY created_at ASC LIMIT 1"
+        )
         if conn is not None:
-            raw_rows = conn.execute(
-                "SELECT * FROM billing_keys WHERE provider = 'naverpay' ORDER BY created_at ASC"
-            ).fetchall()
-            rows = [dict(r) for r in raw_rows]
+            raw_row = conn.execute(sql, (reserve_id,)).fetchone()
+            row = dict(raw_row) if raw_row is not None else None
         else:
-            rows = self._db.fetchall(
-                "SELECT * FROM billing_keys WHERE provider = 'naverpay' ORDER BY created_at ASC"
-            )
-        for row in rows:
-            meta = loads_json(row.get("metadata_json"))
-            if meta.get("reserve_id") == reserve_id:
-                return row, meta
-        return None
+            row = self._db.fetchone(sql, (reserve_id,))
+        if row is None:
+            return None
+        return row, loads_json(row.get("metadata_json"))
 
     def get_recurrent_checkout_info(self, reserve_id: str) -> dict[str, Any]:
         found = self._find_recurrent_by_reserve_id(reserve_id)

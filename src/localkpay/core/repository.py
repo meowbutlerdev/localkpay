@@ -139,3 +139,20 @@ def fetch_cancels_for_payment(db: Database, payment_id: str) -> list[dict[str, A
         "SELECT * FROM cancels WHERE payment_id = ? ORDER BY canceled_at ASC",
         (payment_id,),
     )
+
+
+def fetch_all_cancels_grouped(
+    db: Database, *, provider: str | None = None
+) -> dict[str, list[dict[str, Any]]]:
+    """Fetch cancels in a single query and group them by payment_id."""
+    if provider:
+        rows = db.fetchall(
+            "SELECT * FROM cancels WHERE provider = ? ORDER BY canceled_at ASC",
+            (provider,),
+        )
+    else:
+        rows = db.fetchall("SELECT * FROM cancels ORDER BY canceled_at ASC")
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(str(row["payment_id"]), []).append(row)
+    return grouped

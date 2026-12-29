@@ -7,13 +7,13 @@ import json
 import threading
 import time
 import uuid
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
 
 from localkpay.config import SandboxConfig
-from localkpay.core.db import Database, dumps_json, loads_json, now_kst_iso, now_utc_iso
+from localkpay.core.db import KST, Database, dumps_json, loads_json, now_kst_iso, now_utc_iso
 from localkpay.core.errors import DomainError
 from localkpay.providers.nicepay.schemas import format_nicepay_payment
 from localkpay.providers.toss.schemas import format_toss_payment
@@ -33,6 +33,12 @@ class WebhookDispatcher:
         self._config = config
         self._attempt_lock = threading.Lock()
         self._allocated_attempts: dict[tuple[str, str], int] = {}
+        self._db.register_reset_hook(self.clear_state)
+
+    def clear_state(self) -> None:
+        """Clear cached attempt counters when sandbox state is reset."""
+        with self._attempt_lock:
+            self._allocated_attempts.clear()
 
     def _allocate_next_attempt(
         self, provider: str, event_id: str, base_attempt: int
@@ -495,8 +501,7 @@ class WebhookDispatcher:
                 "X-NicePay-Notification": "v1",
             }
         if provider == "toss":
-            kst = timezone(timedelta(hours=9))
-            dt = datetime.now(kst).replace(microsecond=0) - timedelta(
+            dt = datetime.now(KST).replace(microsecond=0) - timedelta(
                 seconds=stale_timestamp_sec
             )
             trans_time = dt.isoformat()

@@ -14,7 +14,7 @@ from localkpay.app import create_app
 from localkpay.cli.main import app as cli_app
 from localkpay.config import SandboxConfig
 from localkpay.core.errors import EXIT_USAGE_ERROR
-from localkpay.core.scenarios import load_scenario_file
+from localkpay.scenarios import load_scenario_file
 from localkpay.webhooks.signer import verify_toss_webhook
 
 if TYPE_CHECKING:
@@ -413,7 +413,7 @@ async def test_create_app_lifespan_dispatches_initial_scenario_webhooks(
 ) -> None:
     import asyncio
 
-    from localkpay.core.scenarios import ScenarioDefinition, ScenarioWebhookTrigger, SeedRequest
+    from localkpay.scenarios import ScenarioDefinition, ScenarioWebhookTrigger, SeedRequest
 
     scenario = ScenarioDefinition(
         name="startup-webhook-test",
@@ -568,7 +568,7 @@ async def test_scenario_apply_snapshots_webhook_url_against_concurrent_mutation(
 ) -> None:
     from localkpay.chaos.engine import ChaosEngine
     from localkpay.core.db import Database
-    from localkpay.core.scenarios import (
+    from localkpay.scenarios import (
         ScenarioDefinition,
         ScenarioWebhookConfig,
         ScenarioWebhookTrigger,
@@ -620,7 +620,7 @@ async def test_scenario_apply_snapshots_webhook_url_against_concurrent_mutation(
 
 def test_cli_scenario_timeout_budget_and_validation() -> None:
     from localkpay.cli.main import _compute_scenario_timeout
-    from localkpay.core.scenarios import ScenarioDefinition, ScenarioWebhookTrigger
+    from localkpay.scenarios import ScenarioDefinition, ScenarioWebhookTrigger
 
     empty_sc = ScenarioDefinition(name="empty")
     assert _compute_scenario_timeout(empty_sc) == 15.0
@@ -662,7 +662,7 @@ async def test_lifespan_shutdown_records_cancelled_in_flight_webhook_delivery(
     import asyncio
 
     from localkpay.core.db import Database
-    from localkpay.core.scenarios import ScenarioDefinition, ScenarioWebhookTrigger, SeedRequest
+    from localkpay.scenarios import ScenarioDefinition, ScenarioWebhookTrigger, SeedRequest
 
     db_file = tmp_path / "shutdown_cancel.db"
     cfg = SandboxConfig(db_path=str(db_file))
@@ -719,7 +719,7 @@ async def test_webhook_send_once_enforces_total_wall_clock_timeout(
     import asyncio
 
     from localkpay.core.db import Database
-    from localkpay.core.scenarios import SeedRequest, seed_payment_record
+    from localkpay.scenarios import SeedRequest, seed_payment_record
     from localkpay.webhooks.dispatcher import WebhookDispatcher
 
     async def hanging_post(

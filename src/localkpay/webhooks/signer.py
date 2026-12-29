@@ -6,6 +6,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import json
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -198,8 +199,6 @@ def verify_nicepay_webhook(
     secret_key: str,
 ) -> VerifyResult:
     """Verify NicePayments v1 payment notification SHA-256 signature from raw JSON body."""
-    import json
-
     try:
         data = json.loads(raw_body)
     except Exception:

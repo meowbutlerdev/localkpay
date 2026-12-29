@@ -11,8 +11,8 @@ from pydantic import BaseModel, Field
 from localkpay.chaos.engine import ChaosEngine
 from localkpay.chaos.models import FaultRule, FaultRuleCreate
 from localkpay.core.db import Database, loads_json
-from localkpay.core.repository import fetch_cancels_for_payment
-from localkpay.core.scenarios import (
+from localkpay.core.repository import fetch_all_cancels_grouped
+from localkpay.scenarios import (
     MAX_STALE_TIMESTAMP_SEC,
     ScenarioDefinition,
     SeedRequest,
@@ -101,9 +101,10 @@ def get_state(request: Request, provider: str | None = None) -> dict[str, Any]:
     else:
         payments_rows = db.fetchall("SELECT * FROM payments ORDER BY rowid ASC")
 
+    cancels_by_payment = fetch_all_cancels_grouped(db, provider=provider)
     payments: list[dict[str, Any]] = []
     for row in payments_rows:
-        cancels = fetch_cancels_for_payment(db, str(row["id"]))
+        cancels = cancels_by_payment.get(str(row["id"]), [])
         item = dict(row)
         item["metadata"] = loads_json(item.pop("metadata_json", "{}"))
         item["pg_token_used"] = bool(item.get("pg_token_used", 0))

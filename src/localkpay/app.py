@@ -22,13 +22,12 @@ from localkpay.admin.router import router as admin_router
 from localkpay.chaos.engine import ChaosEngine, build_fault_error_body
 from localkpay.config import SandboxConfig
 from localkpay.core.db import Database, dumps_json, now_utc_iso
-from localkpay.core.errors import DomainError
+from localkpay.core.errors import DomainError, format_provider_error
 from localkpay.core.idempotency import (
     IdempotencyStore,
     hash_request_body,
     infer_provider_and_endpoint,
 )
-from localkpay.core.scenarios import ScenarioDefinition, apply_scenario_sync_parts
 from localkpay.providers.kakaopay.router import (
     build_kakaopay_mock_checkout_router,
     build_kakaopay_router,
@@ -40,6 +39,7 @@ from localkpay.providers.naverpay.router import (
 from localkpay.providers.nicepay.router import build_nicepay_router
 from localkpay.providers.portone.router import build_portone_router
 from localkpay.providers.toss.router import build_toss_router
+from localkpay.scenarios import ScenarioDefinition, apply_scenario_sync_parts
 from localkpay.webhooks.dispatcher import WebhookDispatcher
 
 OPENAPI_TAGS: list[dict[str, str]] = [
@@ -96,25 +96,17 @@ OPENAPI_TAGS: list[dict[str, str]] = [
 ]
 
 
-def _build_idempotency_conflict_body(provider: str, idempotency_key: str) -> dict[str, object]:
+def _build_idempotency_conflict_body(provider: str, idempotency_key: str) -> dict[str, Any]:
     message = (
         f"Idempotency-Key '{idempotency_key}' was already used "
         "with a different request payload."
     )
-    if provider == "portone":
-        return {"type": "IDEMPOTENCY_KEY_CONFLICT", "message": message}
-    if provider == "kakaopay":
-        return {
-            "error_code": -780,
-            "error_message": message,
-            "extras": {
-                "method_result_code": "IDEMPOTENCY_KEY_CONFLICT",
-                "method_result_message": message,
-            },
-        }
-    if provider == "nicepay":
-        return {"resultCode": "4090", "resultMsg": message}
-    return {"code": "IDEMPOTENCY_KEY_CONFLICT", "message": message}
+    return format_provider_error(
+        provider,
+        code="IDEMPOTENCY_KEY_CONFLICT",
+        message=message,
+        nicepay_code="4090",
+    )
 
 
 logger = logging.getLogger(__name__)
@@ -300,21 +292,7 @@ def create_app(
     @app.exception_handler(DomainError)
     async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
         provider, _ = infer_provider_and_endpoint(request.url.path)
-        if provider == "portone":
-            body: dict[str, object] = {"type": exc.code, "message": exc.message}
-        elif provider == "kakaopay":
-            body = {
-                "error_code": -780,
-                "error_message": exc.message,
-                "extras": {
-                    "method_result_code": exc.code,
-                    "method_result_message": exc.message,
-                },
-            }
-        elif provider == "nicepay":
-            body = {"resultCode": exc.code, "resultMsg": exc.message}
-        else:
-            body = {"code": exc.code, "message": exc.message}
+        body = format_provider_error(provider, code=exc.code, message=exc.message)
         return JSONResponse(status_code=exc.status_code, content=body)
 
     @app.middleware("http")
