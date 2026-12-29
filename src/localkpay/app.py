@@ -124,12 +124,17 @@ def create_app(
     idempotency = IdempotencyStore(db)
     dispatcher = WebhookDispatcher(db, cfg)
     if initial_scenario is not None:
-        apply_scenario_sync_parts(
-            db=db,
-            chaos=chaos,
-            config=cfg,
-            scenario=initial_scenario,
-        )
+        try:
+            apply_scenario_sync_parts(
+                db=db,
+                chaos=chaos,
+                config=cfg,
+                scenario=initial_scenario,
+                validate_webhooks=True,
+            )
+        except Exception:
+            db.close()
+            raise
     idempotency_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
     idempotency_lock_refs: dict[tuple[str, str, str], int] = {}
 

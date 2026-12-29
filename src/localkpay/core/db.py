@@ -186,15 +186,22 @@ class Database:
         with self._lock:
             self._conn.execute(sql, params)
 
-    def reset(self) -> None:
+    def reset(self, conn: sqlite3.Connection | None = None) -> None:
         """Delete all sandbox state across every table."""
-        with self.transaction() as conn:
-            conn.execute("DELETE FROM cancels;")
-            conn.execute("DELETE FROM payments;")
-            conn.execute("DELETE FROM billing_keys;")
-            conn.execute("DELETE FROM idempotency_records;")
-            conn.execute("DELETE FROM fault_rules;")
-            conn.execute("DELETE FROM webhook_deliveries;")
+
+        def _clear(c: sqlite3.Connection) -> None:
+            c.execute("DELETE FROM cancels;")
+            c.execute("DELETE FROM payments;")
+            c.execute("DELETE FROM billing_keys;")
+            c.execute("DELETE FROM idempotency_records;")
+            c.execute("DELETE FROM fault_rules;")
+            c.execute("DELETE FROM webhook_deliveries;")
+
+        if conn is not None:
+            _clear(conn)
+            return
+        with self.transaction() as tx_conn:
+            _clear(tx_conn)
 
     def close(self) -> None:
         with self._lock:

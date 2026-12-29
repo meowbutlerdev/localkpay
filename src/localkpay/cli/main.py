@@ -19,6 +19,7 @@ from localkpay.core.errors import (
     EXIT_CONNECTION_ERROR,
     EXIT_USAGE_ERROR,
     EXIT_VERIFICATION_ERROR,
+    DomainError,
     SelfRecoveryError,
 )
 from localkpay.core.scenarios import (
@@ -246,7 +247,21 @@ def serve(
         webhook_secret=webhook_secret,
         cors_origins=parsed_cors,
     )
-    sandbox_app = create_app(cfg, initial_scenario=initial_scenario)
+    try:
+        sandbox_app = create_app(cfg, initial_scenario=initial_scenario)
+    except DomainError as exc:
+        _fail(
+            SelfRecoveryError(
+                cause=f"시나리오 적용 실패 ({config_file}): {exc.message}",
+                expected=(
+                    "유효한 시드·장애 규칙·웹훅 설정 "
+                    "(웹훅 포함 시 --webhook-url 또는 webhook_config.webhook_url 필요)"
+                ),
+                recovery="localkpay serve --config examples/scenario_net_cancel.yaml",
+                exit_code=EXIT_USAGE_ERROR,
+            ),
+            as_json=False,
+        )
     display_host = "127.0.0.1" if host == "0.0.0.0" else host
     auto_wh = f"ON ({cfg.webhook_url})" if (cfg.auto_webhook and cfg.webhook_url) else "OFF"
     scenario_line = (
@@ -575,7 +590,7 @@ def scenario_apply(
         "/_sandbox/scenarios/apply",
         server=server,
         as_json=as_json,
-        json_body=scenario.model_dump(mode="json", exclude_none=True),
+        json_body=scenario.model_dump(mode="json", exclude_unset=True),
     )
     if as_json:
         _emit_json(data)

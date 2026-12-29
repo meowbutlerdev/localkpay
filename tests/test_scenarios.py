@@ -247,3 +247,198 @@ faults:
         "faults_count": 1,
         "deliveries_count": 0,
     }
+
+
+async def test_scenario_apply_is_atomic_and_prevalidates_webhooks(
+    client: httpx.AsyncClient,
+) -> None:
+    # Seed baseline payment and configure an existing webhook_url
+    baseline = await client.post(
+        "/_sandbox/seed",
+        json={"provider": "toss", "amount": 10000, "order_id": "ord_keep_me", "status": "READY"},
+    )
+    assert baseline.status_code == 200
+
+    # 1. Built-in preset requiring webhooks fails with 400 when webhook_url is unset,
+    #    without wiping existing state or committing partial seeds.
+    res_missing_url = await client.post("/_sandbox/scenarios/presets/webhook-duplicate/apply")
+    assert res_missing_url.status_code == 400
+    assert res_missing_url.json()["code"] == "WEBHOOK_URL_MISSING"
+
+    state_after_missing = (await client.get("/_sandbox/state")).json()
+    assert [p["order_id"] for p in state_after_missing["payments"]] == ["ord_keep_me"]
+
+    # 2. Partial seed failure (2nd seed invalid tax_free_amount > amount) rolls back
+    #    reset, 1st seed, faults, and does not mutate webhook_config.
+    cfg_res = await client.patch(
+        "/_sandbox/webhooks/config",
+        json={"webhook_url": "http://keep.local/wh", "auto_webhook": False},
+    )
+    assert cfg_res.status_code == 200
+
+    res_bad_seed = await client.post(
+        "/_sandbox/scenarios/apply",
+        json={
+            "name": "partial-fail-seed",
+            "reset": True,
+            "webhook_config": {"webhook_url": "http://overwrite.local/wh", "auto_webhook": True},
+            "seeds": [
+                {"provider": "toss", "amount": 10000, "order_id": "ord_temp_1"},
+                {
+                    "provider": "toss",
+                    "amount": 10000,
+                    "tax_free_amount": 20000,
+                    "order_id": "ord_temp_2",
+                },
+            ],
+            "faults": [{"path": "/v1/payments/confirm", "mode": "http_error", "status_code": 500}],
+        },
+    )
+    assert res_bad_seed.status_code == 400
+    assert res_bad_seed.json()["code"] == "INVALID_TAX_FREE_AMOUNT"
+
+    state_after_bad = (await client.get("/_sandbox/state")).json()
+    assert [p["order_id"] for p in state_after_bad["payments"]] == ["ord_keep_me"]
+    assert state_after_bad["faults"] == []
+    assert state_after_bad["webhook_config"]["webhook_url"] == "http://keep.local/wh"
+    assert state_after_bad["webhook_config"]["auto_webhook"] is False
+
+    # 3. Missing payment ref in webhooks rolls back reset + seeds + faults atomically.
+    res_bad_wh_ref = await client.post(
+        "/_sandbox/scenarios/apply",
+        json={
+            "name": "bad-wh-ref",
+            "reset": True,
+            "seeds": [{"provider": "toss", "amount": 10000, "order_id": "ord_temp_3"}],
+            "webhooks": [
+                {
+                    "provider": "toss",
+                    "event": "deposit.done",
+                    "id": "ord_does_not_exist",
+                    "url": "http://example.local/wh",
+                }
+            ],
+        },
+    )
+    assert res_bad_wh_ref.status_code == 404
+    assert res_bad_wh_ref.json()["code"] == "PAYMENT_NOT_FOUND"
+
+    state_after_ref = (await client.get("/_sandbox/state")).json()
+    assert [p["order_id"] for p in state_after_ref["payments"]] == ["ord_keep_me"]
+
+
+def test_cli_scenario_apply_preserves_explicit_null_webhook_url(
+    live_sandbox_url: str, tmp_path: Path
+) -> None:
+    # Set a webhook_url first
+    patch_res = httpx.patch(
+        f"{live_sandbox_url}/_sandbox/webhooks/config",
+        json={"webhook_url": "http://localhost:9999/wh", "auto_webhook": True},
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["webhook_url"] == "http://localhost:9999/wh"
+
+    clear_yaml = tmp_path / "clear_wh.yaml"
+    clear_yaml.write_text(
+        """
+name: clear-webhook-url
+webhook_config:
+  webhook_url: null
+  auto_webhook: false
+""",
+        encoding="utf-8",
+    )
+    r_clear = runner.invoke(
+        cli_app,
+        [
+            "scenario",
+            "apply",
+            "--file",
+            str(clear_yaml),
+            "--server",
+            live_sandbox_url,
+            "--json",
+        ],
+    )
+    assert r_clear.exit_code == 0, r_clear.stdout
+    data = json.loads(r_clear.stdout)
+    assert data["webhook_config"]["webhook_url"] is None
+    assert data["webhook_config"]["auto_webhook"] is False
+
+    state = httpx.get(f"{live_sandbox_url}/_sandbox/state").json()
+    assert state["webhook_config"]["webhook_url"] is None
+    assert state["webhook_config"]["auto_webhook"] is False
+
+
+def test_cli_serve_config_domain_error_exits_with_usage_error(tmp_path: Path) -> None:
+    bad_seed_yaml = tmp_path / "bad_seed.yaml"
+    bad_seed_yaml.write_text(
+        """
+name: invalid-tax-free
+seeds:
+  - provider: toss
+    amount: 10000
+    tax_free_amount: 20000
+""",
+        encoding="utf-8",
+    )
+    r_seed = runner.invoke(cli_app, ["serve", "--config", str(bad_seed_yaml)])
+    assert r_seed.exit_code == EXIT_USAGE_ERROR
+    assert "시나리오 적용 실패" in r_seed.output
+
+    missing_wh_yaml = tmp_path / "missing_wh.yaml"
+    missing_wh_yaml.write_text(
+        """
+name: missing-webhook-url
+seeds:
+  - provider: toss
+    amount: 10000
+    order_id: ord_serve_wh_1
+webhooks:
+  - provider: toss
+    event: deposit.done
+    id: ord_serve_wh_1
+""",
+        encoding="utf-8",
+    )
+    r_wh = runner.invoke(cli_app, ["serve", "--config", str(missing_wh_yaml)])
+    assert r_wh.exit_code == EXIT_USAGE_ERROR
+    normalized_out = " ".join(r_wh.output.split())
+    assert "웹훅 수신 URL이 설정되지 않았습니다" in normalized_out
+
+
+async def test_create_app_lifespan_dispatches_initial_scenario_webhooks(
+    webhook_receiver: WebhookReceiverHandle,
+    sandbox_config: SandboxConfig,
+) -> None:
+    from localkpay.core.scenarios import ScenarioDefinition, ScenarioWebhookTrigger, SeedRequest
+
+    scenario = ScenarioDefinition(
+        name="startup-webhook-test",
+        reset=True,
+        seeds=[
+            SeedRequest(
+                provider="toss",
+                amount=15000,
+                order_id="ord_lifespan_1",
+                status="WAITING_FOR_DEPOSIT",
+                method="VIRTUAL_ACCOUNT",
+            )
+        ],
+        webhooks=[
+            ScenarioWebhookTrigger(
+                provider="toss",
+                event="deposit.done",
+                id="ord_lifespan_1",
+                url=webhook_receiver.url,
+            )
+        ],
+    )
+    app = create_app(sandbox_config, initial_scenario=scenario)
+    async with app.router.lifespan_context(app):
+        assert len(webhook_receiver.received) == 1
+        assert verify_toss_webhook(
+            raw_body=webhook_receiver.received[0].raw_body,
+            headers=webhook_receiver.received[0].headers,
+            secret=sandbox_config.webhook_secret,
+        ).valid

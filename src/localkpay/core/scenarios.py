@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any, Literal
@@ -234,7 +235,12 @@ def load_scenario_file(path: str | Path) -> ScenarioDefinition:
     return scenario
 
 
-def seed_payment_record(db: Database, payload: SeedRequest) -> dict[str, Any]:
+def seed_payment_record(
+    db: Database,
+    payload: SeedRequest,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
     """Create a payment directly in a specified state without browser checkout."""
     breakdown = compute_amounts(payload.amount, payload.tax_free_amount)
 
@@ -324,9 +330,9 @@ def seed_payment_record(db: Database, payload: SeedRequest) -> dict[str, Any]:
     is_full_canceled_seed = status in {"CANCELED", "CANCELLED", "cancelled", "CANCEL_PAYMENT"}
     effective_balance = 0 if is_full_canceled_seed else breakdown.balance_amount
 
-    with db.transaction() as conn:
+    def _write(c: sqlite3.Connection) -> None:
         insert_payment(
-            conn,
+            c,
             internal_id=internal_id,
             provider=payload.provider,
             payment_key=payment_key,
@@ -345,7 +351,7 @@ def seed_payment_record(db: Database, payload: SeedRequest) -> dict[str, Any]:
             approved_at=approved_at,
         )
         if is_full_canceled_seed:
-            conn.execute(
+            c.execute(
                 """
                 UPDATE payments
                 SET balance_amount = 0, canceled_amount = ?, supplied_amount = 0,
@@ -354,6 +360,12 @@ def seed_payment_record(db: Database, payload: SeedRequest) -> dict[str, Any]:
                 """,
                 (breakdown.total_amount, internal_id),
             )
+
+    if conn is not None:
+        _write(conn)
+    else:
+        with db.transaction() as tx_conn:
+            _write(tx_conn)
 
     return {
         "ok": True,
@@ -376,27 +388,62 @@ def apply_scenario_sync_parts(
     chaos: ChaosEngine,
     config: SandboxConfig,
     scenario: ScenarioDefinition,
+    validate_webhooks: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Apply reset, webhook_config, seeds, and fault rules synchronously."""
-    if scenario.reset:
-        db.reset()
-
+    """Apply reset, webhook_config, seeds, and fault rules atomically."""
+    effective_webhook_url = config.webhook_url
+    effective_auto_webhook = config.auto_webhook
     if scenario.webhook_config is not None:
         if "webhook_url" in scenario.webhook_config.model_fields_set:
             cleaned = (scenario.webhook_config.webhook_url or "").strip()
-            config.webhook_url = cleaned or None
+            effective_webhook_url = cleaned or None
         if scenario.webhook_config.auto_webhook is not None:
-            config.auto_webhook = scenario.webhook_config.auto_webhook
+            effective_auto_webhook = scenario.webhook_config.auto_webhook
+
+    if validate_webhooks and scenario.webhooks:
+        for wh in scenario.webhooks:
+            if not (wh.url or effective_webhook_url):
+                raise DomainError(
+                    code="WEBHOOK_URL_MISSING",
+                    message=(
+                        "웹훅 수신 URL이 설정되지 않았습니다. "
+                        "서버 시작 시 --webhook-url을 지정하거나 시나리오에 "
+                        "webhook_config.webhook_url 또는 항목별 url을 전달하세요."
+                    ),
+                    status_code=400,
+                )
 
     seeded_items: list[dict[str, Any]] = []
-    for seed_item in scenario.seeds:
-        seeded_items.append(seed_payment_record(db, seed_item))
-
     added_faults: list[dict[str, Any]] = []
-    for fault_item in scenario.faults:
-        rule = chaos.add_rule(fault_item)
-        added_faults.append(rule.model_dump())
+    with db.transaction() as conn:
+        if scenario.reset:
+            db.reset(conn=conn)
 
+        for seed_item in scenario.seeds:
+            seeded_items.append(seed_payment_record(db, seed_item, conn=conn))
+
+        for fault_item in scenario.faults:
+            rule = chaos.add_rule(fault_item, conn=conn)
+            added_faults.append(rule.model_dump())
+
+        if validate_webhooks and scenario.webhooks:
+            for wh in scenario.webhooks:
+                exists = conn.execute(
+                    """
+                    SELECT 1 FROM payments
+                    WHERE provider = ? AND (payment_key = ? OR order_id = ? OR id = ?)
+                    """,
+                    (wh.provider, wh.id, wh.id, wh.id),
+                ).fetchone()
+                if exists is None:
+                    raise DomainError(
+                        code="PAYMENT_NOT_FOUND",
+                        message=f"{wh.provider} 결제를 찾을 수 없습니다: {wh.id}",
+                        status_code=404,
+                    )
+
+    config.webhook_url = effective_webhook_url
+    config.auto_webhook = effective_auto_webhook
     return seeded_items, added_faults
 
 
@@ -415,6 +462,7 @@ async def apply_scenario(
         chaos=chaos,
         config=config,
         scenario=scenario,
+        validate_webhooks=dispatch_webhooks,
     )
 
     deliveries: list[dict[str, Any]] = []
