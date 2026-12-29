@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from urllib.parse import urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import pytest
@@ -170,7 +170,8 @@ async def test_security_headers_present_on_html_and_api_routes() -> None:
             d.strip().split() for d in docs_csp.split(";") if d.strip().startswith("script-src ")
         ]
         assert script_directives and any(
-            tok.endswith("://cdn.jsdelivr.net") for tok in script_directives[0]
+            urlsplit(tok).scheme == "https" and urlsplit(tok).hostname == "cdn.jsdelivr.net"
+            for tok in script_directives[0]
         )
 
         health = await ac.get("/health")
