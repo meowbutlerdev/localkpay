@@ -13,6 +13,7 @@ import typer
 import uvicorn
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from localkpay import __version__
 from localkpay.app import create_app
@@ -710,14 +711,121 @@ def scenario_apply(
 def inspect(
     provider: str | None = typer.Option(None, "--provider", help="Filter by provider."),
     deliveries: bool = typer.Option(False, "--deliveries", help="Show webhook delivery history."),
+    requests_log: bool = typer.Option(
+        False, "--requests", help="Show recorded PG API request logs and headers."
+    ),
+    idempotency_log: bool = typer.Option(
+        False, "--idempotency", help="Show recorded Idempotency-Key history."
+    ),
+    idempotency_key: str | None = typer.Option(
+        None, "--idempotency-key", help="Filter request/idempotency logs by exact Idempotency-Key."
+    ),
+    limit: int = typer.Option(200, "--limit", help="Maximum rows for --requests / --idempotency."),
     server: str | None = typer.Option(None, "--server", help="Sandbox server URL."),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON."),
 ) -> None:
-    """Inspect current sandbox payments, faults, or webhook deliveries."""
-    params = {"provider": provider} if provider else None
+    """Inspect current sandbox payments, faults, webhook deliveries, requests, or idempotency."""
+    selected_views = sum(bool(v) for v in (deliveries, requests_log, idempotency_log))
+    if selected_views > 1:
+        _fail(
+            SelfRecoveryError(
+                cause=(
+                    "--deliveries, --requests, --idempotency 옵션은 "
+                    "동시에 하나만 사용할 수 있습니다."
+                ),
+                expected="단일 조회 뷰 옵션 (--deliveries | --requests | --idempotency)",
+                recovery="localkpay inspect --requests --json",
+                exit_code=EXIT_USAGE_ERROR,
+            ),
+            as_json=as_json,
+        )
+    if idempotency_key is not None and not (requests_log or idempotency_log):
+        _fail(
+            SelfRecoveryError(
+                cause=(
+                    "--idempotency-key 필터는 --requests 또는 --idempotency 옵션과 "
+                    "함께 사용해야 합니다."
+                ),
+                expected="--requests 또는 --idempotency와 함께 --idempotency-key 지정",
+                recovery=(
+                    f"localkpay inspect --requests --idempotency-key {idempotency_key} --json "
+                    f"(또는 --idempotency)"
+                ),
+                exit_code=EXIT_USAGE_ERROR,
+            ),
+            as_json=as_json,
+        )
+
+    params: dict[str, Any] = {}
+    if provider:
+        params["provider"] = provider
+
+    if requests_log:
+        if idempotency_key:
+            params["idempotency_key"] = idempotency_key
+        params["limit"] = limit
+        data = _request_sandbox(
+            "GET", "/_sandbox/requests", server=server, as_json=as_json, params=params
+        )
+        if as_json:
+            _emit_json(data)
+            return
+        table = Table(title="API Request Logs")
+        table.add_column("PG")
+        table.add_column("Method / Path")
+        table.add_column("Status")
+        table.add_column("Idempotency-Key")
+        table.add_column("Fault")
+        table.add_column("Duration")
+        for r in data:
+            idem_cell = str(r.get("idempotency_key") or "-")
+            if r.get("idempotency_outcome"):
+                idem_cell = f"{idem_cell} ({r['idempotency_outcome']})"
+            table.add_row(
+                Text(str(r["provider"])),
+                Text(f"{r['method']} {r['path']}"),
+                Text(str(r["status_code"])),
+                Text(idem_cell),
+                Text(str(r.get("fault_mode") or "-")),
+                Text(f"{r.get('duration_ms', 0)}ms"),
+            )
+        console.print(table)
+        return
+
+    if idempotency_log:
+        if idempotency_key:
+            params["idempotency_key"] = idempotency_key
+        params["limit"] = limit
+        data = _request_sandbox(
+            "GET", "/_sandbox/idempotency", server=server, as_json=as_json, params=params
+        )
+        if as_json:
+            _emit_json(data)
+            return
+        table = Table(title="Idempotency-Key History")
+        table.add_column("PG")
+        table.add_column("Idempotency-Key")
+        table.add_column("Endpoint")
+        table.add_column("Status")
+        table.add_column("Replay / Conflict")
+        for item in data:
+            table.add_row(
+                Text(str(item["provider"])),
+                Text(str(item["idempotency_key"])),
+                Text(str(item["endpoint"])),
+                Text(str(item["status_code"])),
+                Text(f"{item.get('replay_count', 0)} / {item.get('conflict_count', 0)}"),
+            )
+        console.print(table)
+        return
+
     if deliveries:
         data = _request_sandbox(
-            "GET", "/_sandbox/webhooks/deliveries", server=server, as_json=as_json, params=params
+            "GET",
+            "/_sandbox/webhooks/deliveries",
+            server=server,
+            as_json=as_json,
+            params=params or None,
         )
         if as_json:
             _emit_json(data)
@@ -730,17 +838,17 @@ def inspect(
         table.add_column("Attempt")
         for d in data:
             table.add_row(
-                str(d["id"]),
-                str(d["provider"]),
-                str(d["event_type"]),
-                str(d["response_status"]),
-                str(d["attempt"]),
+                Text(str(d["id"])),
+                Text(str(d["provider"])),
+                Text(str(d["event_type"])),
+                Text(str(d["response_status"])),
+                Text(str(d["attempt"])),
             )
         console.print(table)
         return
 
     data = _request_sandbox(
-        "GET", "/_sandbox/state", server=server, as_json=as_json, params=params
+        "GET", "/_sandbox/state", server=server, as_json=as_json, params=params or None
     )
     if as_json:
         _emit_json(data)
@@ -753,11 +861,11 @@ def inspect(
     table.add_column("Balance / Total")
     for p in data.get("payments", []):
         table.add_row(
-            str(p["provider"]),
-            str(p["order_id"]),
-            str(p["payment_key"]),
-            str(p["status"]),
-            f"{p['balance_amount']:,} / {p['total_amount']:,}",
+            Text(str(p["provider"])),
+            Text(str(p["order_id"])),
+            Text(str(p["payment_key"])),
+            Text(str(p["status"])),
+            Text(f"{p['balance_amount']:,} / {p['total_amount']:,}"),
         )
     console.print(table)
 

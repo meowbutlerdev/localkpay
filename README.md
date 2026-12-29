@@ -198,6 +198,8 @@ localkpay serve --config examples/scenario_net_cancel.yaml
 localkpay inspect --json
 localkpay inspect --provider naverpay --json
 localkpay inspect --deliveries --json
+localkpay inspect --requests --json
+localkpay inspect --idempotency --json
 localkpay reset --json
 
 # 6. 로컬 웹훅 서명 검증 (toss | portone | nicepay)

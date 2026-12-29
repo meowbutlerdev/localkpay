@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from localkpay.core.db import Database, dumps_json, loads_json, now_utc_iso
 
@@ -76,26 +76,43 @@ class IdempotencyStore:
         idempotency_key: str,
         request_hash: str,
     ) -> IdempotencyLookup:
-        row = self._db.fetchone(
-            """
-            SELECT request_hash, status_code, response_body, response_headers_json
-            FROM idempotency_records
-            WHERE provider = ? AND endpoint = ? AND idempotency_key = ?
-            """,
-            (provider, endpoint, idempotency_key),
-        )
-        if row is None:
-            return IdempotencyLookup(outcome="miss")
-        if row["request_hash"] != request_hash:
-            return IdempotencyLookup(outcome="conflict")
-        headers_raw = loads_json(row["response_headers_json"])
-        headers = {str(k): str(v) for k, v in headers_raw.items()}
-        return IdempotencyLookup(
-            outcome="replay",
-            status_code=int(row["status_code"]),
-            response_body=str(row["response_body"]),
-            response_headers=headers,
-        )
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT request_hash, status_code, response_body, response_headers_json
+                FROM idempotency_records
+                WHERE provider = ? AND endpoint = ? AND idempotency_key = ?
+                """,
+                (provider, endpoint, idempotency_key),
+            ).fetchone()
+            if row is None:
+                return IdempotencyLookup(outcome="miss")
+            if row["request_hash"] != request_hash:
+                conn.execute(
+                    """
+                    UPDATE idempotency_records
+                    SET conflict_count = conflict_count + 1
+                    WHERE provider = ? AND endpoint = ? AND idempotency_key = ?
+                    """,
+                    (provider, endpoint, idempotency_key),
+                )
+                return IdempotencyLookup(outcome="conflict")
+            conn.execute(
+                """
+                UPDATE idempotency_records
+                SET replay_count = replay_count + 1
+                WHERE provider = ? AND endpoint = ? AND idempotency_key = ?
+                """,
+                (provider, endpoint, idempotency_key),
+            )
+            headers_raw = loads_json(row["response_headers_json"])
+            headers = {str(k): str(v) for k, v in headers_raw.items()}
+            return IdempotencyLookup(
+                outcome="replay",
+                status_code=int(row["status_code"]),
+                response_body=str(row["response_body"]),
+                response_headers=headers,
+            )
 
     def save(
         self,
@@ -107,14 +124,16 @@ class IdempotencyStore:
         status_code: int,
         response_body: str,
         response_headers: dict[str, str] | None = None,
+        request_headers: dict[str, str] | None = None,
     ) -> None:
         with self._db.transaction() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO idempotency_records (
                     provider, endpoint, idempotency_key, request_hash,
-                    status_code, response_body, response_headers_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    status_code, request_headers_json, response_body,
+                    response_headers_json, replay_count, conflict_count, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
                 """,
                 (
                     provider,
@@ -122,8 +141,80 @@ class IdempotencyStore:
                     idempotency_key,
                     request_hash,
                     status_code,
+                    dumps_json(request_headers or {}),
                     response_body,
                     dumps_json(response_headers or {}),
                     now_utc_iso(),
                 ),
             )
+
+    def _build_filter_clause(
+        self,
+        *,
+        provider: str | None = None,
+        idempotency_key: str | None = None,
+        q: str | None = None,
+    ) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if provider:
+            clauses.append("provider = ?")
+            params.append(provider)
+        if idempotency_key:
+            clauses.append("idempotency_key = ?")
+            params.append(idempotency_key)
+        if q:
+            like = f"%{q.lower()}%"
+            clauses.append("(LOWER(idempotency_key) LIKE ? OR LOWER(endpoint) LIKE ?)")
+            params.extend([like, like])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, params
+
+    def count_records(
+        self,
+        *,
+        provider: str | None = None,
+        idempotency_key: str | None = None,
+        q: str | None = None,
+    ) -> int:
+        where_sql, params = self._build_filter_clause(
+            provider=provider,
+            idempotency_key=idempotency_key,
+            q=q,
+        )
+        row = self._db.fetchone(
+            f"SELECT COUNT(*) AS cnt FROM idempotency_records {where_sql}",
+            tuple(params),
+        )
+        return int(row["cnt"]) if row else 0
+
+    def list_records(
+        self,
+        *,
+        provider: str | None = None,
+        idempotency_key: str | None = None,
+        q: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        where_sql, params = self._build_filter_clause(
+            provider=provider,
+            idempotency_key=idempotency_key,
+            q=q,
+        )
+        params.extend([limit, offset])
+        rows = self._db.fetchall(
+            f"SELECT * FROM idempotency_records {where_sql} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            tuple(params),
+        )
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            req_hdrs = loads_json(item.pop("request_headers_json", "{}"))
+            resp_hdrs = loads_json(item.pop("response_headers_json", "{}"))
+            item["request_headers"] = {str(k): str(v) for k, v in req_hdrs.items()}
+            item["response_headers"] = {str(k): str(v) for k, v in resp_hdrs.items()}
+            item["replay_count"] = int(item.get("replay_count") or 0)
+            item["conflict_count"] = int(item.get("conflict_count") or 0)
+            result.append(item)
+        return result

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
+from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,7 +21,7 @@ from localkpay.admin.dashboard import render_dashboard_html
 from localkpay.admin.router import router as admin_router
 from localkpay.chaos.engine import ChaosEngine, build_fault_error_body
 from localkpay.config import SandboxConfig
-from localkpay.core.db import Database
+from localkpay.core.db import Database, dumps_json, now_utc_iso
 from localkpay.core.errors import DomainError
 from localkpay.core.idempotency import (
     IdempotencyStore,
@@ -114,6 +118,75 @@ def _build_idempotency_conflict_body(provider: str, idempotency_key: str) -> dic
 
 
 logger = logging.getLogger(__name__)
+
+_SENSITIVE_HEADERS = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-naver-client-secret",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
+    }
+)
+_AUTH_SCHEME_HEADERS = frozenset({"authorization", "proxy-authorization"})
+_SENSITIVE_BODY_KEYS = frozenset(
+    {
+        "cardno",
+        "cardnumber",
+        "card_number",
+        "cardpw",
+        "cardpassword",
+        "card_password",
+        "idno",
+        "id_no",
+        "encdata",
+        "secretkey",
+        "secret_key",
+        "password",
+        "cvc",
+        "cvv",
+        "billingpw",
+    }
+)
+
+
+def _sanitize_headers(headers: dict[str, str]) -> dict[str, str]:
+    sanitized: dict[str, str] = {}
+    for key, val in headers.items():
+        low = key.lower()
+        if low in _AUTH_SCHEME_HEADERS:
+            parts = val.strip().split(None, 1)
+            sanitized[key] = f"{parts[0]} [REDACTED]" if len(parts) == 2 else "[REDACTED]"
+        elif low in _SENSITIVE_HEADERS:
+            sanitized[key] = "[REDACTED]"
+        else:
+            sanitized[key] = val
+    return sanitized
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: "[REDACTED]" if str(k).lower() in _SENSITIVE_BODY_KEYS else _sanitize_json_value(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_sanitize_json_value(item) for item in value]
+    return value
+
+
+def _sanitize_body_text(raw_bytes: bytes, max_len: int = 16384) -> str:
+    text = raw_bytes.decode("utf-8", errors="replace")
+    if not text:
+        return ""
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        return text[:max_len]
+    if isinstance(parsed, (dict, list)):
+        return dumps_json(_sanitize_json_value(parsed))[:max_len]
+    return text[:max_len]
 
 
 def create_app(
@@ -264,11 +337,65 @@ def create_app(
         ):
             return await call_next(request)
 
+        started = time.perf_counter()
         provider, norm_endpoint = infer_provider_and_endpoint(path)
+        full_path = f"{path}?{request.url.query}" if request.url.query else path
+        req_headers = _sanitize_headers({str(k): str(v) for k, v in request.headers.items()})
+        raw_body: bytes | None = None
         idempotency_key = request.headers.get("Idempotency-Key")
         is_idempotent_post = request.method.upper() == "POST" and bool(idempotency_key)
+        idempotency_outcome: str | None = None
+        fault_mode: str | None = None
+
+        def _persist_request_log(
+            *,
+            status_code: int,
+            resp_headers: dict[str, str],
+            resp_bytes: bytes,
+        ) -> None:
+            duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            req_body_text = _sanitize_body_text(raw_body) if raw_body is not None else ""
+            resp_body_text = _sanitize_body_text(resp_bytes)
+            safe_resp_headers = _sanitize_headers(resp_headers)
+            try:
+                with db.transaction() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO request_logs (
+                            id, provider, method, path, endpoint,
+                            idempotency_key, idempotency_outcome, fault_mode,
+                            request_headers_json, request_body,
+                            status_code, response_headers_json, response_body,
+                            duration_ms, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            f"req_{uuid.uuid4().hex[:14]}",
+                            provider,
+                            request.method.upper(),
+                            full_path,
+                            norm_endpoint,
+                            idempotency_key,
+                            idempotency_outcome,
+                            fault_mode,
+                            dumps_json(req_headers),
+                            req_body_text,
+                            status_code,
+                            dumps_json(safe_resp_headers),
+                            resp_body_text,
+                            duration_ms,
+                            now_utc_iso(),
+                        ),
+                    )
+            except Exception:
+                logger.exception(
+                    "Failed to persist request log for %s %s",
+                    request.method.upper(),
+                    full_path,
+                )
 
         async def _execute_request() -> Response:
+            nonlocal idempotency_outcome, fault_mode, raw_body
             request_hash: str | None = None
             if is_idempotent_post and idempotency_key:
                 raw_body = await request.body()
@@ -279,6 +406,7 @@ def create_app(
                     idempotency_key=idempotency_key,
                     request_hash=request_hash,
                 )
+                idempotency_outcome = lookup.outcome
                 if lookup.outcome == "conflict":
                     return JSONResponse(
                         status_code=409,
@@ -296,6 +424,7 @@ def create_app(
 
             rule = chaos.match_and_consume(path, request.method)
             if rule is not None:
+                fault_mode = rule.mode
                 if rule.mode == "delay":
                     if rule.delay_ms > 0:
                         await asyncio.sleep(rule.delay_ms / 1000.0)
@@ -316,6 +445,8 @@ def create_app(
                         headers={"X-Localkpay-Fault": "http_error"},
                     )
 
+            if raw_body is None:
+                raw_body = await request.body()
             response = await call_next(request)
 
             # Read response body so we can both save idempotency and handle commit_then_fail
@@ -343,6 +474,7 @@ def create_app(
                     status_code=response.status_code,
                     response_body=resp_body_bytes.decode("utf-8", errors="replace"),
                     response_headers={},
+                    request_headers=req_headers,
                 )
 
             if rule is not None and rule.mode == "commit_then_fail":
@@ -361,10 +493,31 @@ def create_app(
                 media_type=response.media_type,
             )
 
-        if is_idempotent_post and idempotency_key:
-            async with _acquire_idempotency_lock((provider, norm_endpoint, idempotency_key)):
-                return await _execute_request()
-        return await _execute_request()
+        try:
+            if is_idempotent_post and idempotency_key:
+                async with _acquire_idempotency_lock((provider, norm_endpoint, idempotency_key)):
+                    final_response = await _execute_request()
+            else:
+                final_response = await _execute_request()
+        except Exception as exc:
+            _persist_request_log(
+                status_code=500,
+                resp_headers={},
+                resp_bytes=f"{type(exc).__name__}: {exc}".encode(),
+            )
+            raise
+
+        raw_resp_body = final_response.body
+        resp_bytes = (
+            raw_resp_body if isinstance(raw_resp_body, bytes) else bytes(raw_resp_body)
+        )
+        resp_headers = {str(k): str(v) for k, v in final_response.headers.items()}
+        _persist_request_log(
+            status_code=final_response.status_code,
+            resp_headers=resp_headers,
+            resp_bytes=resp_bytes,
+        )
+        return final_response
 
     # Register CORSMiddleware after sandbox_middleware so Starlette's LIFO stack
     # runs CORS outermost (handling OPTIONS preflight and adding CORS headers to

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from localkpay.chaos.engine import ChaosEngine
@@ -119,6 +119,10 @@ def get_state(request: Request, provider: str | None = None) -> dict[str, Any]:
     billing_keys = db.fetchall("SELECT * FROM billing_keys ORDER BY created_at ASC")
     deliveries_count_row = db.fetchone("SELECT COUNT(*) AS cnt FROM webhook_deliveries")
     deliveries_count = int(deliveries_count_row["cnt"]) if deliveries_count_row else 0
+    requests_count_row = db.fetchone("SELECT COUNT(*) AS cnt FROM request_logs")
+    requests_count = int(requests_count_row["cnt"]) if requests_count_row else 0
+    idempotency_count_row = db.fetchone("SELECT COUNT(*) AS cnt FROM idempotency_records")
+    idempotency_count = int(idempotency_count_row["cnt"]) if idempotency_count_row else 0
 
     return {
         "payments": payments,
@@ -129,6 +133,8 @@ def get_state(request: Request, provider: str | None = None) -> dict[str, Any]:
             "auto_webhook": config.auto_webhook,
             "deliveries_count": deliveries_count,
         },
+        "requests_count": requests_count,
+        "idempotency_count": idempotency_count,
     }
 
 
@@ -348,6 +354,83 @@ async def trigger_webhook(
         rotate_secret=payload.rotate_secret,
     )
     return {"ok": True, "deliveries": deliveries}
+
+
+@router.get("/requests")
+def list_request_logs(
+    request: Request,
+    response: Response,
+    provider: str | None = None,
+    idempotency_key: str | None = None,
+    q: str | None = None,
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict[str, Any]]:
+    """List recorded PG API requests with headers, payloads, chaos mode, and idempotency status."""
+    db = _get_db(request)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if provider:
+        clauses.append("provider = ?")
+        params.append(provider)
+    if idempotency_key:
+        clauses.append("idempotency_key = ?")
+        params.append(idempotency_key)
+    if q:
+        like = f"%{q.lower()}%"
+        clauses.append(
+            "(LOWER(path) LIKE ? OR LOWER(COALESCE(idempotency_key, '')) LIKE ? "
+            "OR LOWER(method) LIKE ?)"
+        )
+        params.extend([like, like, like])
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    count_row = db.fetchone(
+        f"SELECT COUNT(*) AS cnt FROM request_logs {where_sql}",
+        tuple(params),
+    )
+    total_count = int(count_row["cnt"]) if count_row else 0
+    response.headers["X-Total-Count"] = str(total_count)
+    rows = db.fetchall(
+        f"SELECT * FROM request_logs {where_sql} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+        tuple([*params, limit, offset]),
+    )
+    result: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        req_hdrs = loads_json(item.pop("request_headers_json", "{}"))
+        resp_hdrs = loads_json(item.pop("response_headers_json", "{}"))
+        item["request_headers"] = {str(k): str(v) for k, v in req_hdrs.items()}
+        item["response_headers"] = {str(k): str(v) for k, v in resp_hdrs.items()}
+        result.append(item)
+    return result
+
+
+@router.get("/idempotency")
+def list_idempotency_records(
+    request: Request,
+    response: Response,
+    provider: str | None = None,
+    idempotency_key: str | None = None,
+    q: str | None = None,
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict[str, Any]]:
+    """List recorded Idempotency-Key history with request headers, replay, and conflict counts."""
+    store = request.app.state.idempotency
+    total_count = store.count_records(
+        provider=provider,
+        idempotency_key=idempotency_key,
+        q=q,
+    )
+    response.headers["X-Total-Count"] = str(total_count)
+    records: list[dict[str, Any]] = store.list_records(
+        provider=provider,
+        idempotency_key=idempotency_key,
+        q=q,
+        limit=limit,
+        offset=offset,
+    )
+    return records
 
 
 @router.get("/scenarios/presets")
