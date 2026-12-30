@@ -40,5 +40,5 @@
 - [ ] PR이 하나의 명확한 범위에 집중되어 있습니다.
 - [ ] 로컬에서 모든 테스트, 린트, 빌드 검사를 통과했습니다.
 - [ ] 금액·상태 불변량, 멱등성 규칙, 실제 바이트 단위 HMAC/SHA-256 웹훅 서명 검증 무결성이 유지됩니다.
-- [ ] 공개 동작이 변경되었다면 공개 문서([README.md](https://github.com/meowbutlerdev/localkpay/blob/main/README.md), 다국어 `README.*.md`(존재 시), `examples/`, 또는 `skills/localkpay/SKILL.md`)가 함께 업데이트되었습니다.
+- [ ] 공개 동작이 변경되었다면 해당하는 모든 공개 문서([README.md](https://github.com/meowbutlerdev/localkpay/blob/main/README.md), 다국어 `README.*.md`(존재 시), `examples/`, `skills/localkpay/SKILL.md`)가 함께 최신 상태로 동기화되었습니다.
 - [ ] 버전 번호나 `CHANGELOG.md`를 수동으로 수정하지 않았습니다 (Release Please가 자동 관리).
