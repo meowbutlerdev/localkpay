@@ -23,7 +23,7 @@ Run these commands to verify changes before finishing any task:
 - **Webhook Integrity & CLI Contract:** Never mock HMAC/SHA-256 signing in webhook tests or verification endpoints; verify exact raw bytes. All CLI commands must support `--json` and exit codes `0` (ok), `2` (usage), `3` (unreachable), `4` (invalid signature).
 - **Branching & Releases:** `main` is the single long-lived branch (both latest development and release branch) and is protected. Always cut a short-lived branch from `main` (e.g., `feat/...`, `fix/...`) and merge via Pull Request after all required CI checks (`verify`) pass.
 - **Commits & Versioning:** Follow Conventional Commits (`feat:`, `fix:`, `perf:`, `deprecated:`, `removed:`, `security:`, etc.). Versions (`pyproject.toml`, `uv.lock`) and `CHANGELOG.md` are automated by Release Please (`.github/workflows/release-please.yml`) on `main`. Update `README.md` and `examples/` when APIs, CLI flags, or providers change.
-- **Docs Links:** Always use absolute GitHub URLs (`https://github.com/meowbutlerdev/localkpay/...`) in public markdown docs so links do not break on PyPI or external registries.
+- **Docs Links:** For links to files, sections, or images within this repository in public markdown docs, use absolute GitHub URLs (`https://github.com/meowbutlerdev/localkpay/...`) instead of relative paths so they do not break on PyPI or external registries. External third-party URLs (e.g., PyPI, Docker/GHCR, official PG docs) should keep their own direct URLs.
 
 ## Boundaries
 - **Always:**
@@ -31,7 +31,7 @@ Run these commands to verify changes before finishing any task:
   - Run `uv run ruff check .`, `uv run mypy src`, and `uv run pytest -v` before concluding.
   - Keep changes scoped to the requested task; reuse `src/localkpay/core/repository.py` for payment/cancel persistence.
   - Read existing sibling provider or test modules before introducing new patterns.
-  - Keep `skills/localkpay/SKILL.md` in sync whenever public APIs, CLI flags, default credentials, or PG routes change.
+  - Keep `README.md`, all localized README variants (`README.*.md`, if present), and `skills/localkpay/SKILL.md` in sync whenever public APIs, CLI flags, default credentials, or PG routes change.
 - **Ask First:**
   - Adding new runtime dependencies in `pyproject.toml` or changing the package manager.
   - Modifying SQLite schema in `src/localkpay/core/db.py`, public `/_sandbox/*` contracts, or `.github/workflows/`.
